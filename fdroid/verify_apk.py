@@ -56,6 +56,7 @@ with zipfile.ZipFile(a.apk) as z:
         require(value not in aot, f'Unexpected app code string: {value.decode()}')
 
 sign = subprocess.run([a.apksigner, 'verify', a.apk], capture_output=True, text=True)
-require(sign.returncode != 0 and 'No META-INF/MANIFEST.MF' in sign.stderr,
+require(sign.returncode != 0 and any(message in sign.stderr for message in
+        ('No META-INF/MANIFEST.MF', 'Missing META-INF/MANIFEST.MF')),
         'APK is not confirmed unsigned')
 print(f'{app_id} {version} ({code}) {abi}: unsigned APK verified')
