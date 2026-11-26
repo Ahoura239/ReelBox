@@ -9,4 +9,6 @@ Android 7.0 or later. The website APK is for 64-bit ARM phones.
 
 Source: [GPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md).
 
+[F-Droid build notes](https://github.com/Ahoura239/ReelBox/tree/fdroid/fdroid)
+
 <!-- ⌁⟦ᴅ̷ʀ̷ꜱ̷⟧⌁ -->
