@@ -433,7 +433,7 @@ class EpisodeWatchMarker {
     this.episodeTitle = '',
   });
   final TitleRecord title;
-  final int episodeId;
+  final int? episodeId;
   final String episodeTitle;
   Map<String, dynamic> toJson() => {
     'title': title.toJson(),
@@ -455,8 +455,7 @@ List<EpisodeWatchMarker> _parseMarkers(dynamic value) {
     if (!_allowsPersistedTitle(titleJson)) continue;
     final title = _parseTitles([titleJson]).single;
     final episodeId = json['episodeId'];
-    if (episodeId is! int ||
-        episodeId <= 0 ||
+    if ((episodeId != null && (episodeId is! int || episodeId <= 0)) ||
         json['episodeTitle'] is! String ||
         !seen.add('${title.libraryKey}:$episodeId')) {
       throw const FormatException(
@@ -644,6 +643,22 @@ class AppState extends ChangeNotifier {
   bool _disposed = false;
   bool _initialized = false;
 
+  int _apiRevision = 0;
+  int get apiRevision => _apiRevision;
+  bool get usesIranCatalogue => api.baseUrl == ApiService.iranBaseUrl;
+
+  /// Only explicit user selection changes catalogue origin; local data is untouched.
+  Future<void> selectApi(String baseUrl) => _enqueue(() async {
+    if (baseUrl != ApiService.iranBaseUrl) {
+      throw const ApiException('Iran Catalogue is the supported API server.');
+    }
+    await _load();
+    if (api.baseUrl == baseUrl) return;
+    await api.setBaseUrl(baseUrl);
+    _apiRevision++;
+    if (!_disposed) notifyListeners();
+  });
+
   AppSettings get prefs => _data.prefs;
   String get locale => prefs.locale;
   List<int> get selectedGenres => prefs.preferredGenres;
@@ -780,6 +795,7 @@ class AppState extends ChangeNotifier {
     String sourceUrl = '',
     double positionSeconds = 0,
     double durationSeconds = 0,
+    bool completed = false,
   }) => _enqueue(() async {
     await _load();
     if (title.id <= 0 ||
@@ -801,8 +817,31 @@ class AppState extends ChangeNotifier {
       positionSeconds: positionSeconds,
       durationSeconds: durationSeconds,
     );
+    // Only an explicit decoder EOF with a credible raw checkpoint may create a
+    // marker. A seek/periodic save at 100% is not completion evidence.
+    final confirmed =
+        completed &&
+        durationSeconds > 0 &&
+        positionSeconds > 0 &&
+        positionSeconds <= durationSeconds &&
+        durationSeconds - positionSeconds <=
+            (durationSeconds / 50).clamp(.001, 2);
     await _commit(
       _data.copyWith(
+        watchedEpisodes: confirmed
+            ? [
+                ..._data.watchedEpisodes.where(
+                  (item) =>
+                      item.title.libraryKey != title.libraryKey ||
+                      item.episodeId != episodeId,
+                ),
+                EpisodeWatchMarker(
+                  title: title,
+                  episodeId: episodeId,
+                  episodeTitle: ContentPolicy.sanitizeText(episodeTitle),
+                ),
+              ]
+            : null,
         history: [
           entry,
           ...history.where(
@@ -852,11 +891,20 @@ class AppState extends ChangeNotifier {
     await _commit(_data.copyWith(history: []));
   });
 
-  Future<LocalCollection> createCollection(String name) => _enqueue(() async {
+  bool canCollect(TitleRecord title) =>
+      title.id > 0 && _allowsPersistedTitle(title.toJson());
+
+  Future<LocalCollection> createCollection(
+    String name, {
+    TitleRecord? initialTitle,
+  }) => _enqueue(() async {
     await _load();
     final text = name.trim();
     if (text.isEmpty || !ContentPolicy.allowsText(text)) {
       throw ArgumentError('A valid local collection name is required');
+    }
+    if (initialTitle != null && !canCollect(initialTitle)) {
+      throw ArgumentError('A valid initial collection title is required');
     }
     final base = 'local-${DateTime.now().microsecondsSinceEpoch}';
     var id = base;
@@ -864,7 +912,11 @@ class AppState extends ChangeNotifier {
     while (collections.any((item) => item.id == id)) {
       id = '$base-${++suffix}';
     }
-    final collection = LocalCollection(id: id, name: text);
+    final collection = LocalCollection(
+      id: id,
+      name: text,
+      titles: [?initialTitle],
+    );
     await _commit(_data.copyWith(collections: [...collections, collection]));
     return collection;
   });
@@ -881,9 +933,27 @@ class AppState extends ChangeNotifier {
   });
 
   Future<void> toggleCollectionTitle(String collectionId, TitleRecord title) =>
+      _updateCollectionTitle(collectionId, title);
+
+  Future<void> setCollectionTitle(
+    String collectionId,
+    TitleRecord title, {
+    required bool included,
+  }) => _updateCollectionTitle(collectionId, title, included: included);
+
+  Future<void> _updateCollectionTitle(
+    String collectionId,
+    TitleRecord title, {
+    bool? included,
+  }) =>
       _enqueue(() async {
         await _load();
-        if (!_allowsPersistedTitle(title.toJson())) return;
+        if (!_allowsPersistedTitle(title.toJson())) {
+          if (included != null) {
+            throw ArgumentError('A valid collection title is required');
+          }
+          return;
+        }
         if (title.id <= 0) throw ArgumentError.value(title.id, 'title.id');
         final index = collections.indexWhere((item) => item.id == collectionId);
         if (index < 0) throw StateError('Local collection not found');
@@ -891,14 +961,16 @@ class AppState extends ChangeNotifier {
         final hasTitle = collection.titles.any(
           (item) => item.libraryKey == title.libraryKey,
         );
+        final shouldInclude = included ?? !hasTitle;
+        if (shouldInclude == hasTitle) return;
         final updated = LocalCollection(
           id: collection.id,
           name: collection.name,
-          titles: hasTitle
-              ? collection.titles
+          titles: shouldInclude
+              ? [...collection.titles, title]
+              : collection.titles
                     .where((item) => item.libraryKey != title.libraryKey)
-                    .toList()
-              : [...collection.titles, title],
+                    .toList(),
         );
         final next = [...collections];
         next[index] = updated;
@@ -911,10 +983,15 @@ class AppState extends ChangeNotifier {
   int get watchedEpisodeCount => _data.watchedEpisodes.length;
   List<EpisodeWatchMarker> get watchedEpisodes => _data.watchedEpisodes;
 
-  bool isEpisodeWatched(int titleId, int episodeId) =>
-      _data.watchedEpisodes.any(
-        (entry) => entry.title.id == titleId && entry.episodeId == episodeId,
-      );
+  bool isEpisodeWatched(
+    int titleId,
+    int? episodeId, {
+    String kind = 'poster',
+  }) => _data.watchedEpisodes.any(
+    (entry) =>
+        entry.title.libraryKey == _libraryKey(titleId, kind) &&
+        entry.episodeId == episodeId,
+  );
 
   Future<void> setEpisodeWatched(
     TitleRecord title,

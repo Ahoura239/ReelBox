@@ -4,7 +4,7 @@ import 'api_service.dart';
 import 'content_policy.dart';
 import 'models.dart';
 
-/// Original read-only discovery contracts, independent of account APIs.
+/// Iran read-only discovery contracts, independent of account APIs.
 class CatalogDiscovery {
   CatalogDiscovery(this.api);
   final ApiService api;
@@ -44,7 +44,6 @@ class CatalogDiscovery {
     final themes = kind == DiscoveryDirectory.themes;
     final raw = discoveryRows(
       await _legacy(themes ? 'filmahang/star.php' : 'newapi/like.php', {
-        if (themes) 'key': ApiService.actorKey,
         'action': themes ? 'mazmon' : 'colection',
         'pageno': page,
       }),
@@ -59,7 +58,6 @@ class CatalogDiscovery {
   Future<CatalogPage> sharedTitles({int page = 1, bool newest = false}) async {
     final rows = discoveryRows(
       await _legacy('filmahang/star.php', {
-        'key': ApiService.actorKey,
         'action': newest ? 'new' : 'share',
         'pageno': page,
       }),

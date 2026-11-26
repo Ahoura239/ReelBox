@@ -1,5 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only used after the user chooses a verified in-app update. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -11,6 +14,8 @@
     <application
         android:label="Reelbox"
         android:usesCleartextTraffic="true"
+        android:fullBackupContent="@xml/reelbox_backup_rules"
+        android:dataExtractionRules="@xml/reelbox_data_extraction_rules"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -46,6 +51,14 @@
             android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name="org.reelbox.reelbox.VlcPlayerActivity"
+            android:exported="false" android:hardwareAccelerated="true"
+            android:supportsPictureInPicture="true" android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <service android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync" tools:node="merge" />
         <service android:name="org.reelbox.reelbox.BackgroundPlaybackService"
             android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="mediaPlayback" />

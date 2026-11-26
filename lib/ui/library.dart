@@ -1,7 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -17,6 +15,7 @@ import '../media/downloads_page.dart';
 import '../media/player_page.dart';
 import '../state/app_state.dart';
 import 'catalog.dart';
+import 'collections.dart';
 import 'common.dart';
 
 void _push(BuildContext context, Widget page) =>
@@ -129,7 +128,9 @@ class LibraryPage extends StatelessWidget {
                     ),
                     icon: Icons.bookmark_border_rounded,
                   )
-                : SingleChildScrollView(child: PosterGrid(items: state.saved)),
+                : CustomScrollView(
+                    slivers: [PosterGrid(items: state.saved, sliver: true)],
+                  ),
             state.history.isEmpty
                 ? EmptyView(
                     title: tr(
@@ -185,6 +186,14 @@ class LibraryPage extends StatelessWidget {
                                           item.episodeTitle,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
+                                        ),
+                                      if (state.isEpisodeWatched(
+                                        item.title.id,
+                                        item.episodeId,
+                                        kind: item.title.type,
+                                      ))
+                                        Text(
+                                          tr(context, 'Watched', 'تماشاشده'),
                                         ),
                                       const SizedBox(height: 8),
                                       LinearProgressIndicator(
@@ -268,55 +277,7 @@ class LibraryPage extends StatelessWidget {
                     child: FilledButton.tonalIcon(
                       icon: const Icon(Icons.add),
                       label: Text(tr(context, 'New collection', 'مجموعه جدید')),
-                      onPressed: () async {
-                        final controller = TextEditingController();
-                        final name = await showDialog<String>(
-                          context: context,
-                          builder: (dialogContext) => AlertDialog(
-                            title: Text(
-                              tr(context, 'Name your collection', 'نام مجموعه'),
-                            ),
-                            content: TextField(
-                              controller: controller,
-                              autofocus: true,
-                              maxLength: 80,
-                              decoration: InputDecoration(
-                                labelText: tr(context, 'Name', 'نام'),
-                              ),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(dialogContext),
-                                child: Text(tr(context, 'Cancel', 'انصراف')),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(
-                                  dialogContext,
-                                  controller.text.trim(),
-                                ),
-                                child: Text(tr(context, 'Create', 'ایجاد')),
-                              ),
-                            ],
-                          ),
-                        );
-                        controller.dispose();
-                        if (name != null && name.isNotEmpty) {
-                          try {
-                            await state.createCollection(name);
-                          } catch (error) {
-                            if (context.mounted) {
-                              toast(
-                                context,
-                                tr(
-                                  context,
-                                  'Operation could not be completed. Please try again.',
-                                  'انجام عملیات ممکن نشد؛ دوباره تلاش کنید.',
-                                ),
-                              );
-                            }
-                          }
-                        }
-                      },
+                      onPressed: () => promptCreateCollection(context),
                     ),
                   ),
                 ),
@@ -330,8 +291,8 @@ class LibraryPage extends StatelessWidget {
                           ),
                           message: tr(
                             context,
-                            'Organize titles into collections from their detail pages.',
-                            'عنوان‌ها را در صفحه جزئیات به مجموعه اضافه کنید.',
+                            'Open a movie or series and tap Add to collection.',
+                            'فیلم یا سریالی را باز کنید و «افزودن به مجموعه» را بزنید.',
                           ),
                           icon: Icons.collections_bookmark_outlined,
                         )
@@ -403,6 +364,11 @@ class _CollectionPage extends StatelessWidget {
       body: collection.titles.isEmpty
           ? EmptyView(
               title: tr(context, 'No titles yet', 'هنوز عنوانی اضافه نشده'),
+              message: tr(
+                context,
+                'Open a movie or series and tap Add to collection.',
+                'فیلم یا سریالی را باز کنید و «افزودن به مجموعه» را بزنید.',
+              ),
             )
           : GridView.builder(
               padding: const EdgeInsets.all(16),
@@ -428,7 +394,26 @@ class _CollectionPage extends StatelessWidget {
                           'حذف از مجموعه',
                         ),
                         icon: const Icon(Icons.close, size: 18),
-                        onPressed: () => state.toggleCollectionTitle(id, title),
+                        onPressed: () async {
+                          try {
+                            await state.setCollectionTitle(
+                              id,
+                              title,
+                              included: false,
+                            );
+                          } catch (_) {
+                            if (context.mounted) {
+                              toast(
+                                context,
+                                tr(
+                                  context,
+                                  'Could not remove the title. Try again.',
+                                  'حذف عنوان ممکن نشد. دوباره تلاش کنید.',
+                                ),
+                              );
+                            }
+                          }
+                        },
                       ),
                     ),
                   ],
@@ -462,9 +447,7 @@ class MorePage extends StatelessWidget {
   const MorePage({super.key});
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(tr(context, 'Make yourself at home', 'اینجا خانه شماست')),
-    ),
+    appBar: AppBar(title: Text(tr(context, 'More', 'بیشتر'))),
     body: ListView(
       padding: const EdgeInsets.symmetric(vertical: 12),
       children: [
@@ -473,8 +456,8 @@ class MorePage extends StatelessWidget {
           child: Text(
             tr(
               context,
-              'No accounts. Your library, your device.',
-              'بدون حساب کاربری؛ کتابخانه شما روی دستگاه خودتان.',
+              'Your library stays on this device',
+              'کتابخانه شما روی همین دستگاه می‌ماند',
             ),
             style: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -504,7 +487,7 @@ class MorePage extends StatelessWidget {
         ),
         _link(
           context,
-          Icons.auto_awesome_outlined,
+          Icons.recommend_outlined,
           'Curated recommendations',
           'پیشنهادهای سردبیر',
           const CuratedPage(),
@@ -518,9 +501,7 @@ class MorePage extends StatelessWidget {
         ),
         ListTile(
           leading: const Icon(Icons.favorite_border),
-          title: Text(
-            tr(context, 'Tune your recommendations', 'سلیقه و پیشنهادها'),
-          ),
+          title: Text(tr(context, 'Preferred genres', 'ژانرهای مورد علاقه')),
           subtitle: Text(
             tr(
               context,
@@ -552,9 +533,6 @@ class MorePage extends StatelessWidget {
           key: const Key('share-reelbox'),
           leading: const Icon(Icons.share_outlined),
           title: Text(tr(context, 'Share Reelbox', 'اشتراک‌گذاری Reelbox')),
-          subtitle: Text(
-            tr(context, 'Share app information', 'اشتراک اطلاعات برنامه'),
-          ),
           onTap: () => _shareApp(context),
         ),
         ListTile(
@@ -647,32 +625,32 @@ class _PrivacyPage extends StatelessWidget {
           section(
             'On this device',
             'روی این دستگاه',
-            'Reelbox does not require an account. Watchlists, collections, viewing progress, recent searches and preferences are stored locally on this device. Downloaded media is stored separately.',
-            'ریل‌باکس به حساب کاربری نیاز ندارد. تماشای بعدی، مجموعه‌ها، پیشرفت تماشا، جستجوهای اخیر و تنظیمات به‌صورت محلی روی این دستگاه ذخیره می‌شوند. فایل‌های دانلودشده جداگانه نگهداری می‌شوند.',
+            'No account needed. Watchlists, collections, progress, recent searches and settings stay on this device. Downloads are stored separately.',
+            'نیازی به حساب کاربری نیست. فهرست تماشا، مجموعه‌ها، پیشرفت پخش، جستجوهای اخیر و تنظیمات روی همین دستگاه می‌مانند. دانلودها جداگانه ذخیره می‌شوند.',
           ),
           section(
-            'External API & media',
-            'API و رسانه‌های خارجی',
-            'Browsing and searching send requests to external catalog API servers. Artwork, playback and downloads contact media hosts. Those services can receive your IP address and requested searches or media. Their data handling is outside this client; this page is not their privacy policy.',
-            'مرور و جستجو درخواست‌هایی به سرورهای خارجی API فهرست می‌فرستند. تصاویر، پخش و دانلود به میزبان‌های رسانه متصل می‌شوند. این سرویس‌ها می‌توانند نشانی IP و جستجوها یا رسانه‌های درخواستی شما را دریافت کنند. نحوه مدیریت اطلاعات آن‌ها خارج از کنترل این برنامه است؛ این صفحه سیاست حریم خصوصی آن‌ها نیست.',
+            'External services',
+            'سرویس‌های خارجی',
+            'Browsing, searches, artwork, playback and downloads contact external catalog or media providers. They can receive your IP address and requested searches or media; their privacy policies apply.',
+            'مرور، جستجو، تصاویر، پخش و دانلود به ارائه‌دهندگان خارجی فهرست یا رسانه متصل می‌شوند. آن‌ها می‌توانند نشانی IP و جستجوها یا رسانه‌های درخواستی شما را دریافت کنند؛ سیاست حریم خصوصی خودشان اعمال می‌شود.',
           ),
           section(
             'Sharing & backups',
             'اشتراک‌گذاری و پشتیبان‌ها',
-            'Sharing sends the selected link to the app you choose. Exported library backups include your local library, history, settings and stored source URLs, which may contain access tokens. Keep backups private; copies you share or export are outside Reelbox control.',
-            'اشتراک‌گذاری پیوند انتخابی را به برنامه‌ای که انتخاب می‌کنید می‌فرستد. پشتیبان خروجی شامل کتابخانه محلی، سابقه، تنظیمات و نشانی‌های ذخیره‌شده منابع است که ممکن است حاوی توکن دسترسی باشند. پشتیبان‌ها را خصوصی نگه دارید؛ نسخه‌های خروجی یا اشتراک‌گذاشته‌شده خارج از کنترل ریل‌باکس هستند.',
+            'Sharing sends a link to the app you choose. Library backups include history, settings and source URLs that may contain access tokens. Keep backups private; exported or shared copies are outside Reelbox’s control.',
+            'اشتراک‌گذاری، پیوند را به برنامه انتخابی شما می‌فرستد. پشتیبان کتابخانه شامل سابقه، تنظیمات و نشانی منابع است که ممکن است توکن دسترسی داشته باشند. پشتیبان‌ها را خصوصی نگه دارید؛ نسخه‌های خروجی یا اشتراک‌گذاشته‌شده خارج از کنترل ریل‌باکس هستند.',
           ),
           section(
             'Deleting local data',
             'حذف اطلاعات محلی',
-            'Settings lets you clear disposable cache and reset subtitle styling without deleting your library or completed downloads. Manage downloaded files in Downloads and exported backups separately.',
-            'در تنظیمات می‌توانید حافظه موقت را پاک و فقط ظاهر زیرنویس را بازنشانی کنید؛ کتابخانه و دانلودهای کامل حذف نمی‌شوند. فایل‌های دانلودشده و پشتیبان‌های خروجی را جداگانه مدیریت کنید.',
+            'Clear cache or reset subtitle style in Settings without deleting your library or completed downloads. Manage downloaded files in Downloads and exported backups separately.',
+            'پاک کردن حافظه موقت یا بازنشانی ظاهر زیرنویس در تنظیمات، کتابخانه و دانلودهای کامل را حذف نمی‌کند. فایل‌های دانلودشده را در دانلودها و پشتیبان‌های خروجی را جداگانه مدیریت کنید.',
           ),
           section(
-            'Unencrypted HTTP media',
-            'رسانه HTTP بدون رمزنگاری',
-            'Catalog API routing uses trusted HTTPS servers, but some artwork or media links may use unencrypted HTTP. Networks along the route can observe or modify that traffic. HTTPS media is preferable when available.',
-            'مسیریابی API فهرست از سرورهای مورد اعتماد HTTPS استفاده می‌کند، اما برخی پیوندهای تصویر یا رسانه ممکن است HTTP بدون رمزنگاری باشند. شبکه‌های مسیر می‌توانند آن ترافیک را مشاهده یا تغییر دهند. در صورت دسترسی، رسانه HTTPS ترجیح دارد.',
+            'Unencrypted media',
+            'رسانه بدون رمزنگاری',
+            'Catalog connections use HTTPS. Some artwork or media may use unencrypted HTTP, which networks can observe or modify. Prefer HTTPS when available.',
+            'اتصال به فهرست با HTTPS است. برخی تصاویر یا رسانه‌ها ممکن است از HTTP بدون رمزنگاری استفاده کنند که شبکه‌ها می‌توانند آن را ببینند یا تغییر دهند. در صورت دسترسی، HTTPS را ترجیح دهید.',
           ),
         ],
       ),
@@ -758,57 +736,56 @@ class SettingsPage extends StatelessWidget {
       value: value,
       onChanged: changed,
     );
-    return Scaffold(
-      appBar: AppBar(title: Text(tr(context, 'Settings', 'تنظیمات'))),
-      body: ListView(
-        children: [
-          header('Appearance', 'ظاهر'),
-          select('Language', 'زبان', p.locale, {
+    // Defer row construction, localized choices and dropdown items until the
+    // owning viewport asks for that row. Preserve order and all existing actions.
+    final rows = <Widget Function()>[
+          () => header('Appearance', 'ظاهر'),
+          () => select('Language', 'زبان', p.locale, {
             'en': 'English',
             'fa': 'فارسی',
           }, (v) => save(p.copyWith(locale: v))),
-          select('Theme', 'پوسته', p.theme, {
+          () => select('Theme', 'پوسته', p.theme, {
             'dark': tr(context, 'Dark', 'تیره'),
             'light': tr(context, 'Light', 'روشن'),
             'system': tr(context, 'System', 'سیستم'),
           }, (v) => save(p.copyWith(theme: v))),
-          toggle(
+          () => toggle(
             'Data saver artwork',
             'کاهش مصرف داده تصاویر',
             p.dataSaver,
             (v) => save(p.copyWith(dataSaver: v)),
           ),
-          toggle(
+          () => toggle(
             'Compact catalog',
             'فهرست فشرده',
             p.compactCatalog,
             (v) => save(p.copyWith(compactCatalog: v)),
           ),
-          header('Playback', 'پخش'),
-          select('Video fit', 'اندازه تصویر', p.videoFit, {
+          () => header('Playback', 'پخش'),
+          () => select('Video fit', 'اندازه تصویر', p.videoFit, {
             'contain': tr(context, 'Fit', 'متناسب'),
             'cover': tr(context, 'Crop to fill', 'برش و پرکردن'),
             'fill': tr(context, 'Stretch', 'کشیده'),
           }, (v) => save(p.copyWith(videoFit: v))),
-          toggle(
+          () => toggle(
             'Audio only',
             'فقط صدا',
             p.audioOnly,
             (v) => save(p.copyWith(audioOnly: v)),
           ),
-          toggle(
+          () => toggle(
             'Background audio',
             'صدا در پس‌زمینه',
             p.backgroundAudio,
             (v) => save(p.copyWith(backgroundAudio: v)),
           ),
-          toggle(
+          () => toggle(
             'Close player on completion',
             'بستن پخش پس از پایان',
             p.closeOnCompletion,
             (v) => save(p.copyWith(closeOnCompletion: v)),
           ),
-          select('Resume rewind', 'بازگشت هنگام ادامه', p.resumeRewindSeconds, {
+          () => select('Resume rewind', 'بازگشت هنگام ادامه', p.resumeRewindSeconds, {
             0: '0s',
             5: '5s',
             10: '10s',
@@ -817,59 +794,49 @@ class SettingsPage extends StatelessWidget {
             60: '60s',
             120: '120s',
           }, (v) => save(p.copyWith(resumeRewindSeconds: v))),
-          toggle(
+          () => toggle(
             'Remember volume',
             'ذخیره بلندی صدا',
             p.rememberVolume,
             (v) => save(p.copyWith(rememberVolume: v)),
           ),
-          ListTile(
-            title: Text(tr(context, 'Player volume', 'بلندی صدای پخش')),
-            subtitle: Slider(
-              value: p.playerVolume,
-              min: 0,
-              max: 1,
-              label: '${(p.playerVolume * 100).round()}%',
-              onChanged: (v) => save(p.copyWith(playerVolume: v)),
-            ),
-          ),
-          toggle(
+          () => toggle(
             'Resume from last position',
             'ادامه از آخرین موقعیت',
             p.resumePlayback,
             (v) => save(p.copyWith(resumePlayback: v)),
           ),
-          toggle(
+          () => toggle(
             'Automatically play next episode',
             'پخش خودکار قسمت بعد',
             p.autoNext,
             (v) => save(p.copyWith(autoNext: v)),
           ),
-          toggle(
+          () => toggle(
             'Autoplay selected source',
             'پخش خودکار منبع انتخاب‌شده',
             p.autoplay,
             (v) => save(p.copyWith(autoplay: v)),
           ),
-          toggle(
+          () => toggle(
             'Prefer an external player',
             'ترجیح پخش‌کننده خارجی',
             p.externalPlayer,
             (v) => save(p.copyWith(externalPlayer: v)),
           ),
-          toggle(
+          () => toggle(
             'Hide trailer sources',
             'پنهان کردن تیزرها',
             p.hideTrailers,
             (v) => save(p.copyWith(hideTrailers: v)),
           ),
-          select('Default quality', 'کیفیت پیش‌فرض', p.defaultQuality, {
+          () => select('Default quality', 'کیفیت پیش‌فرض', p.defaultQuality, {
             'ask': tr(context, 'Ask each time', 'هر بار بپرس'),
             'auto': tr(context, 'Automatic', 'خودکار'),
             '720': '720p',
             '1080': '1080p',
           }, (v) => save(p.copyWith(defaultQuality: v))),
-          select('Playback speed', 'سرعت پخش', p.playbackSpeed, {
+          () => select('Playback speed', 'سرعت پخش', p.playbackSpeed, {
             0.5: '0.5×',
             0.75: '0.75×',
             1.0: '1×',
@@ -877,18 +844,18 @@ class SettingsPage extends StatelessWidget {
             1.5: '1.5×',
             2.0: '2×',
           }, (v) => save(p.copyWith(playbackSpeed: v))),
-          select('Seek step', 'مقدار جابه‌جایی', p.skipSeconds, {
+          () => select('Seek step', 'مقدار جابه‌جایی', p.skipSeconds, {
             5: '5s',
             10: '10s',
             15: '15s',
             30: '30s',
           }, (v) => save(p.copyWith(skipSeconds: v))),
-          select('Player orientation', 'جهت صفحه پخش', p.orientation, {
+          () => select('Player orientation', 'جهت صفحه پخش', p.orientation, {
             'auto': tr(context, 'Automatic', 'خودکار'),
             'landscape': tr(context, 'Landscape', 'افقی'),
             'portrait': tr(context, 'Portrait', 'عمودی'),
           }, (v) => save(p.copyWith(orientation: v))),
-          select(
+          () => select(
             'External player app',
             'برنامه پخش خارجی',
             p.externalPlayerPackage,
@@ -901,19 +868,19 @@ class SettingsPage extends StatelessWidget {
             },
             (v) => save(p.copyWith(externalPlayerPackage: v)),
           ),
-          header('Subtitles & audio', 'زیرنویس و صدا'),
-          toggle(
+          () => header('Subtitles & audio', 'زیرنویس و صدا'),
+          () => toggle(
             'Enable subtitles',
             'نمایش زیرنویس',
             p.subtitleEnabled,
             (v) => save(p.copyWith(subtitleEnabled: v)),
           ),
-          select('Subtitle font', 'قلم زیرنویس', p.subtitleFontFamily, {
+          () => select('Subtitle font', 'قلم زیرنویس', p.subtitleFontFamily, {
             'sans-serif': tr(context, 'System sans serif', 'قلم ساده سیستم'),
             'serif': tr(context, 'System serif', 'قلم سریف سیستم'),
             'monospace': tr(context, 'Monospace', 'قلم تک‌عرض'),
           }, (v) => save(p.copyWith(subtitleFontFamily: v))),
-          Padding(
+          () => Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
               tr(
@@ -932,7 +899,7 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
           ),
-          ListTile(
+          () => ListTile(
             title: Text(tr(context, 'Subtitle size', 'اندازه زیرنویس')),
             subtitle: Slider(
               value: p.subtitleFontSize,
@@ -943,12 +910,12 @@ class SettingsPage extends StatelessWidget {
               onChanged: (v) => save(p.copyWith(subtitleFontSize: v)),
             ),
           ),
-          select('Subtitle color', 'رنگ زیرنویس', p.subtitleColor, {
+          () => select('Subtitle color', 'رنگ زیرنویس', p.subtitleColor, {
             0xFFFFFFFF: tr(context, 'White', 'سفید'),
             0xFFFFFF00: tr(context, 'Yellow', 'زرد'),
             0xFF00FFFF: tr(context, 'Cyan', 'فیروزه‌ای'),
           }, (v) => save(p.copyWith(subtitleColor: v))),
-          select(
+          () => select(
             'Subtitle background',
             'پس‌زمینه زیرنویس',
             p.subtitleBackground,
@@ -959,12 +926,12 @@ class SettingsPage extends StatelessWidget {
             },
             (v) => save(p.copyWith(subtitleBackground: v)),
           ),
-          _ColorTile(
+          () => _ColorTile(
             label: tr(context, 'Custom subtitle color', 'رنگ سفارشی زیرنویس'),
             value: p.subtitleColor,
             onChanged: (v) => save(p.copyWith(subtitleColor: v)),
           ),
-          _ColorTile(
+          () => _ColorTile(
             label: tr(
               context,
               'Custom background color',
@@ -973,7 +940,7 @@ class SettingsPage extends StatelessWidget {
             value: p.subtitleBackground,
             onChanged: (v) => save(p.copyWith(subtitleBackground: v)),
           ),
-          ListTile(
+          () => ListTile(
             key: const Key('reset-subtitle-style'),
             leading: const Icon(Icons.format_clear),
             title: Text(
@@ -1000,7 +967,7 @@ class SettingsPage extends StatelessWidget {
               }
             },
           ),
-          _DelayTile(
+          () => _DelayTile(
             label: tr(
               context,
               'Subtitle delay (seconds)',
@@ -1009,26 +976,19 @@ class SettingsPage extends StatelessWidget {
             value: p.subtitleDelay,
             onChanged: (v) => save(p.copyWith(subtitleDelay: v)),
           ),
-          _DelayTile(
+          () => _DelayTile(
             label: tr(context, 'Audio delay (seconds)', 'تأخیر صدا (ثانیه)'),
             value: p.audioDelay,
             onChanged: (v) => save(p.copyWith(audioDelay: v)),
           ),
-          header('Downloads', 'دانلودها'),
-          select(
-            'Parallel download segments',
-            'بخش‌های همزمان دانلود',
-            p.parallelDownloads,
-            {for (var i = 1; i <= 8; i++) i: '$i'},
-            (v) => save(p.copyWith(parallelDownloads: v)),
-          ),
-          toggle(
+          () => header('Downloads', 'دانلودها'),
+          () => toggle(
             'Download on Wi-Fi only',
             'دانلود فقط با وای‌فای',
             p.wifiOnlyDownloads,
             (v) => save(p.copyWith(wifiOnlyDownloads: v)),
           ),
-          SwitchListTile(
+          () => SwitchListTile(
             title: Text(
               tr(
                 context,
@@ -1039,15 +999,15 @@ class SettingsPage extends StatelessWidget {
             subtitle: Text(
               tr(
                 context,
-                'Already-running Android jobs keep their original notification policy. OS-required foreground notifications may remain.',
-                'کارهای در حال اجرای اندروید سیاست اعلان قبلی خود را حفظ می‌کنند. اعلان‌های الزامی سیستم‌عامل برای سرویس پیش‌زمینه ممکن است باقی بمانند.',
+                'Running downloads keep their notification settings. Android may still require a foreground notification.',
+                'دانلودهای در حال اجرا تنظیمات اعلان قبلی را حفظ می‌کنند. ممکن است اندروید همچنان اعلان سرویس پیش‌زمینه را الزامی کند.',
               ),
             ),
             value: p.downloadNotifications,
             onChanged: (v) => save(p.copyWith(downloadNotifications: v)),
           ),
-          header('Your data', 'اطلاعات شما'),
-          ListTile(
+          () => header('Your data', 'اطلاعات شما'),
+          () => ListTile(
             leading: const Icon(Icons.upload_file_outlined),
             title: Text(
               tr(context, 'Export local library', 'خروجی کتابخانه محلی'),
@@ -1079,7 +1039,7 @@ class SettingsPage extends StatelessWidget {
               }
             },
           ),
-          ListTile(
+          () => ListTile(
             leading: const Icon(Icons.file_download_outlined),
             title: Text(
               tr(context, 'Import local library', 'ورود کتابخانه محلی'),
@@ -1129,71 +1089,17 @@ class SettingsPage extends StatelessWidget {
               }
             },
           ),
-          const _CatalogConnectionTile(),
-          const _CacheTile(),
-          const SizedBox(height: 30),
-        ],
+          () => const _CacheTile(),
+          () => const SizedBox(height: 30),
+    ];
+    return Scaffold(
+      appBar: AppBar(title: Text(tr(context, 'Settings', 'تنظیمات'))),
+      body: ListView.builder(
+        itemCount: rows.length,
+        itemBuilder: (_, index) => rows[index](),
       ),
     );
   }
-}
-
-class _CatalogConnectionTile extends StatefulWidget {
-  const _CatalogConnectionTile();
-  @override
-  State<_CatalogConnectionTile> createState() => _CatalogConnectionTileState();
-}
-
-class _CatalogConnectionTileState extends State<_CatalogConnectionTile> {
-  bool _busy = false;
-  Future<void> _refresh() async {
-    final api = AppScope.read(context).api;
-    setState(() => _busy = true);
-    try {
-      await api.initialize();
-      if (!mounted) return;
-      toast(
-        context,
-        tr(
-          context,
-          'Discovery check finished. The current trusted server is retained unless a verified replacement is accepted; success was not verified.',
-          'بررسی اتصال پایان یافت. سرور مورد اعتماد فعلی تا پذیرش جایگزین معتبر حفظ می‌شود؛ موفقیت اتصال تأیید نشده است.',
-        ),
-      );
-    } catch (_) {
-      if (mounted) {
-        toast(
-          context,
-          tr(
-            context,
-            'Could not check the catalog connection. Your library is unchanged.',
-            'بررسی اتصال فهرست ممکن نشد. کتابخانه شما تغییری نکرده است.',
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => ListTile(
-    leading: _busy
-        ? const SizedBox.square(
-            dimension: 24,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : const Icon(Icons.refresh),
-    title: Text(tr(context, 'Refresh API server', 'بررسی اتصال فهرست')),
-    subtitle: Text(
-      tr(
-        context,
-        'Recheck trusted catalog configuration',
-        'بررسی دوباره تنظیمات مورد اعتماد اتصال',
-      ),
-    ),
-    onTap: _busy ? null : _refresh,
-  );
 }
 
 /// A network-free introduction. The root app switches to its shell when the
@@ -1260,16 +1166,16 @@ class _FirstRunIntroPageState extends State<FirstRunIntroPage> {
             Text(
               tr(
                 context,
-                'Save films and series in private collections. Continue episodes where you left off and keep downloaded media for offline viewing.',
-                'فیلم‌ها و سریال‌ها را در مجموعه‌های خصوصی ذخیره کنید؛ قسمت‌ها را از آخرین موقعیت ادامه دهید و رسانه‌های دانلودشده را آفلاین ببینید.',
+                'Save films and series, resume watching and download for offline viewing.',
+                'فیلم‌ها و سریال‌ها را ذخیره کنید، تماشا را ادامه دهید و برای تماشای آفلاین دانلود کنید.',
               ),
             ),
             const SizedBox(height: 16),
             Text(
               tr(
                 context,
-                'No account is needed. Your watchlist, history and settings stay on this device. Browsing and streaming contact external catalog and media hosts.',
-                'نیازی به حساب کاربری نیست. فهرست، سابقه و تنظیمات روی همین دستگاه می‌مانند. مرور و پخش به میزبان‌های خارجی فهرست و رسانه متصل می‌شوند.',
+                'No account needed. Your library, history and settings stay on this device. Browsing and playback contact external catalog and media providers.',
+                'نیازی به حساب کاربری نیست. کتابخانه، سابقه و تنظیمات روی همین دستگاه می‌مانند. مرور و پخش به ارائه‌دهندگان خارجی فهرست و رسانه متصل می‌شوند.',
               ),
             ),
             const SizedBox(height: 24),
@@ -1324,7 +1230,6 @@ class _AboutReelboxPageState extends State<_AboutReelboxPage> {
   late final Future<PackageInfo> _package = PackageInfo.fromPlatform();
   @override
   Widget build(BuildContext context) {
-    final display = MediaQuery.of(context);
     Widget info(String en, String fa, String value) => ListTile(
       title: Text(tr(context, en, fa)),
       subtitle: SelectableText(value),
@@ -1360,55 +1265,13 @@ class _AboutReelboxPageState extends State<_AboutReelboxPage> {
               );
             },
           ),
-          info(
-            'Device platform',
-            'پلتفرم دستگاه',
-            kIsWeb
-                ? 'Web'
-                : '${Platform.operatingSystem}\n${Platform.operatingSystemVersion}',
-          ),
-          info(
-            'Display',
-            'نمایشگر',
-            '${display.size.width.round()} × ${display.size.height.round()} logical pixels · ${display.devicePixelRatio.toStringAsFixed(2)}×',
-          ),
-          info(
-            'Dart runtime',
-            'زمان اجرای دارت',
-            kIsWeb
-                ? tr(context, 'Browser runtime', 'زمان اجرای مرورگر')
-                : Platform.version,
-          ),
-          info(
-            'Flutter framework',
-            'چارچوب فلاتر',
-            const String.fromEnvironment(
-              'FLUTTER_VERSION',
-              defaultValue: 'Not exposed by this build',
-            ),
-          ),
-          info(
-            'Flutter engine revision',
-            'شناسه موتور فلاتر',
-            const String.fromEnvironment(
-              'FLUTTER_ENGINE_REVISION',
-              defaultValue: 'Not exposed by this build',
-            ),
-          ),
-          info(
-            'Playback engine',
-            'موتور پخش',
-            kIsWeb
-                ? 'media_kit / browser media'
-                : 'media_kit / libmpv\n${tr(context, 'Engine version is not exposed by the plugin.', 'نسخه موتور از طریق افزونه در دسترس نیست.')}',
-          ),
           Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
               tr(
                 context,
-                'Independent, account-free client. Media availability depends on external providers. Private collections and viewing history are stored on this device.',
-                'یک برنامه مستقل و بدون حساب کاربری؛ دسترسی رسانه به ارائه‌دهندگان خارجی بستگی دارد. مجموعه‌های خصوصی و سابقه تماشا روی همین دستگاه ذخیره می‌شوند.',
+                'An independent film and series client. Media availability depends on external providers.',
+                'برنامه‌ای مستقل برای فیلم و سریال؛ دسترسی به رسانه به ارائه‌دهندگان خارجی بستگی دارد.',
               ),
             ),
           ),
@@ -1417,6 +1280,21 @@ class _AboutReelboxPageState extends State<_AboutReelboxPage> {
             title: Text(tr(context, 'Open-source licenses', 'مجوزهای متن‌باز')),
             onTap: () =>
                 showLicensePage(context: context, applicationName: 'Reelbox'),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: Text(
+                '⌁⟦ᴅ̷ʀ̷ꜱ̷⟧⌁',
+                key: const Key('about-project-signature'),
+                style: TextStyle(
+                  fontSize: 9,
+                  color: Theme.of(context).colorScheme.onSurface
+                      .withValues(alpha: .35),
+                ),
+              ),
+            ),
           ),
         ],
       ),

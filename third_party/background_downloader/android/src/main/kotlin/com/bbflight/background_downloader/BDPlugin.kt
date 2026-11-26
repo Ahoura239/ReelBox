@@ -7,8 +7,6 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
@@ -211,12 +209,10 @@ class BDPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         .setRequiresCharging(false)
                         .setExtras(extras)
 
-                    if (taskRequiresWifi) {
-                        if (Build.VERSION.SDK_INT >= 28) {
-                            jobInfoBuilder.setRequiredNetwork(wifiNetworkRequest())
-                        } else {
-                            jobInfoBuilder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                        }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        jobInfoBuilder.setRequiredNetwork(DownloadNetworkPolicy.request(taskRequiresWifi))
+                    } else if (taskRequiresWifi) {
+                        jobInfoBuilder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
                     } else {
                         jobInfoBuilder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     }
@@ -260,12 +256,13 @@ class BDPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                 val data = dataBuilder.build()
                 
                 val constraints = Constraints.Builder().apply {
-                    if (taskRequiresWifi) {
-                        if (Build.VERSION.SDK_INT >= 28) {
-                            setRequiredNetworkRequest(wifiNetworkRequest(), NetworkType.UNMETERED)
-                        } else {
-                            setRequiredNetworkType(NetworkType.UNMETERED)
-                        }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        setRequiredNetworkRequest(
+                            DownloadNetworkPolicy.request(taskRequiresWifi),
+                            if (taskRequiresWifi) NetworkType.UNMETERED else NetworkType.CONNECTED
+                        )
+                    } else if (taskRequiresWifi) {
+                        setRequiredNetworkType(NetworkType.UNMETERED)
                     } else {
                         setRequiredNetworkType(NetworkType.CONNECTED)
                     }
@@ -343,20 +340,6 @@ class BDPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
             return (requireWifi == RequireWiFi.forAllTasks || (requireWifi == RequireWiFi.asSetByTask && task.requiresWiFi))
         }
 
-        /**
-         * Create a NetworkRequest requiring Wi-Fi and internet capability
-         *
-         * [NetworkRequest.Builder] requires NET_CAPABILITY_NOT_VPN by default, which would
-         * block the task whenever a VPN is active. A VPN network reports the transport of its
-         * underlying network, so VPNs running over Wi-Fi are allowed while VPNs over cellular
-         * still do not satisfy the request
-         */
-        private fun wifiNetworkRequest(): NetworkRequest =
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .build()
 
         /**
          * Create a [OneTimeWorkRequestBuilder] for the given [task], [data] and [constraints]

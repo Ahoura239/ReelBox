@@ -78,6 +78,9 @@ kotlin {
 }
 
 dependencies {
+    // Maven Central metadata verified 2026-11-04: latest stable 3.7.7;
+    // 4.0.0-eap29 is a prerelease. API checked against published sources/classes.jar.
+    implementation("org.videolan.android:libvlc-all:3.7.7")
     // Google currently documents 23.0.0, but its MediaRouter 1.9 beta requires
     // compileSdk 37. Use verified 22.3.1 on this repository's installed SDK 35.
     implementation("com.google.android.gms:play-services-cast-framework:22.3.1")

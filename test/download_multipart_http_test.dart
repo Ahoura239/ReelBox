@@ -204,6 +204,7 @@ class _RangeFixture {
     id: id,
     title: const TitleRecord(id: 8, title: 'Fixture'),
     source: MediaSource(url: 'http://127.0.0.1:${server.port}/video.mp4'),
+    supportsParallel: true,
     preferences: AppSettings(
       parallelDownloads: 3,
       downloadNotifications: false,
@@ -310,6 +311,58 @@ void main() {
       expect(fixture.ranges, hasLength(3));
     },
   );
+
+  test('default download transfers exact bytes from a GET-only server', () async {
+    final root = await Directory.systemTemp.createTemp('reelbox-get-only-');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final payload = Uint8List.fromList(List.generate(262144, (i) => i % 239));
+    final methods = <String>[];
+    final ranges = <String?>[];
+    server.listen((request) async {
+      methods.add(request.method);
+      ranges.add(request.headers.value('range'));
+      if (request.method != 'GET' || request.headers.value('range') != null) {
+        request.response.statusCode = HttpStatus.methodNotAllowed;
+      } else {
+        request.response.headers.contentType = ContentType('video', 'mp4');
+        request.response.contentLength = payload.length;
+        request.response.add(payload);
+      }
+      await request.response.close();
+    });
+    addTearDown(() async {
+      await server.close(force: true);
+      await root.delete(recursive: true);
+    });
+    await downloader.configure(desktopConfig: (Config.tempFilePath, root.path));
+    final task =
+        createDirectDownloadTask(
+          id: 'get-only-download',
+          title: const TitleRecord(id: 81, title: 'A local test film'),
+          source: MediaSource(url: 'http://127.0.0.1:${server.port}/video.mp4'),
+          preferences: AppSettings(downloadNotifications: false),
+        ).copyWith(
+          baseDirectory: BaseDirectory.root,
+          directory: root.path,
+          retries: 0,
+        );
+    final result = await downloader
+        .download(task, onProgress: (_) {})
+        .timeout(const Duration(seconds: 20));
+    expect(
+      result.status,
+      TaskStatus.complete,
+      reason: result.exception?.description,
+    );
+    final actual = await File(await task.filePath()).readAsBytes();
+    expect(actual, orderedEquals(payload));
+    expect(sha256.convert(actual), sha256.convert(payload));
+    expect(methods, ['GET']);
+    expect(ranges, [null]);
+    print(
+      '[get-only-result] bytes=${actual.length} sha256=${sha256.convert(actual)}',
+    );
+  });
 
   for (final reload in [false, true]) {
     test(

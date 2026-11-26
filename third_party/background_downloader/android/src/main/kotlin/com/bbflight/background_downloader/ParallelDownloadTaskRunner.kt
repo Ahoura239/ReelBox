@@ -336,6 +336,13 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
                 val dataBuffer = ByteArray(bufferSize)
                 var numBytes: Int
                 val outFile = File(task.filePath(context.appContext))
+                // Chunk tasks use a different directory; a first multipart download
+                // must create its own destination, just like DownloadTaskRunner.
+                val outDir = outFile.parentFile
+                    ?: throw java.io.IOException("Download destination has no parent: ${outFile.path}")
+                if (!outDir.isDirectory && !outDir.mkdirs() && !outDir.isDirectory) {
+                    throw java.io.IOException("Cannot create download directory: ${outDir.path}")
+                }
                 if (outFile.exists()) {
                     outFile.delete()
                 }

@@ -11,7 +11,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('verified cache is restored by a fresh instance without contacting discovery', () async {
+  test('Iran migration is restored by a fresh instance without contacting discovery', () async {
     final adapter = fixtures.StubAdapter(
       (request) => request.uri.host == 'ninnies-server.info'
           ? ResponseBody.fromString(ApiService.defaultBaseUrl, 200)
@@ -64,40 +64,44 @@ void main() {
     );
   }
 
-  test('discovery outage keeps last trusted cache and an invalid schema is not cached', () async {
-    SharedPreferences.setMockInitialValues({
-      'reelbox.trusted-api.v1': ApiService.defaultBaseUrl,
-    });
-    final offline = fixtures.StubAdapter(
-      (r) => throw DioException(
-        requestOptions: r,
-        type: DioExceptionType.connectionError,
-      ),
-    );
-    final api = ApiService(dio: Dio()..httpClientAdapter = offline);
-    await api.initialize();
-    expect(api.baseUrl, ApiService.defaultBaseUrl);
-    expect(offline.requests, hasLength(1));
-    expect(
-      (await SharedPreferences.getInstance()).getString(
-        'reelbox.trusted-api.v1',
-      ),
-      ApiService.defaultBaseUrl,
-    );
-    SharedPreferences.setMockInitialValues({});
-    final invalid = fixtures.StubAdapter(
-      (r) => r.uri.host == 'ninnies-server.info'
-          ? ResponseBody.fromString(ApiService.defaultBaseUrl, 200)
-          : fixtures.jsonBody([]),
-    );
-    await ApiService(dio: Dio()..httpClientAdapter = invalid).initialize();
-    expect(
-      (await SharedPreferences.getInstance()).getString(
-        'reelbox.trusted-api.v1',
-      ),
-      isNull,
-    );
-  });
+  test(
+    'removed discovery cannot contact an offline or invalid-schema server',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'reelbox.trusted-api.v1': ApiService.defaultBaseUrl,
+      });
+      final offline = fixtures.StubAdapter(
+        (r) => throw DioException(
+          requestOptions: r,
+          type: DioExceptionType.connectionError,
+        ),
+      );
+      final api = ApiService(dio: Dio()..httpClientAdapter = offline);
+      await api.initialize();
+      expect(api.baseUrl, ApiService.defaultBaseUrl);
+      expect(offline.requests, isEmpty);
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          'reelbox.trusted-api.v1',
+        ),
+        isNull,
+      );
+      SharedPreferences.setMockInitialValues({});
+      final invalid = fixtures.StubAdapter(
+        (r) => r.uri.host == 'ninnies-server.info'
+            ? ResponseBody.fromString(ApiService.defaultBaseUrl, 200)
+            : fixtures.jsonBody([]),
+      );
+      await ApiService(dio: Dio()..httpClientAdapter = invalid).initialize();
+      expect(invalid.requests, isEmpty);
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          'reelbox.trusted-api.v1',
+        ),
+        isNull,
+      );
+    },
+  );
 
   test(
     'read-only transport failure recovers once without a discovery storm',
@@ -119,7 +123,9 @@ void main() {
       expect(result.single.title, 'Drama');
       expect(attempts, 2);
       expect(
-        adapter.requests.every((r) => r.uri.host == 'ninwinios.info'),
+        adapter.requests.every(
+          (r) => r.uri.origin == 'https://reelbox.dartty.top',
+        ),
         true,
       );
     },
@@ -221,7 +227,7 @@ void main() {
   );
 
   test(
-    'production default persists only a schema-verified trusted base',
+    'production default persists Iran without fetching remote configuration',
     () async {
       SharedPreferences.setMockInitialValues({});
       final adapter = fixtures.StubAdapter((request) {
@@ -236,10 +242,11 @@ void main() {
       await api.initialize();
       final preferences = await SharedPreferences.getInstance();
       expect(
-        preferences.getString('reelbox.trusted-api.v1'),
-        ApiService.defaultBaseUrl,
+        preferences.getString('reelbox.api-selection.v1'),
+        'primary',
       );
-      expect(adapter.requests, hasLength(2));
+      expect(preferences.getString('reelbox.trusted-api.v1'), isNull);
+      expect(adapter.requests, isEmpty);
     },
   );
 }

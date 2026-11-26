@@ -106,31 +106,79 @@ void main() {
     expect(state.prefs.defaultQuality, '2160p');
   });
 
-  testWidgets(
-    'discovery check reports retained trust without claiming success',
-    (tester) async {
-      final api = SettingsLocalApi();
-      final state = AppState(api: api);
-      addTearDown(state.dispose);
-      await state.initialize(discover: false);
-      await mount(tester, state, const SettingsPage());
-      await tester.scrollUntilVisible(
-        find.text('Refresh API server'),
-        400,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.tap(find.text('Refresh API server'));
-      await tester.pumpAndSettle();
-      expect(api.discoveryChecks, 1);
-      expect(
-        find.text(
-          'Discovery check finished. The current trusted server is retained unless a verified replacement is accepted; success was not verified.',
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('Server discovery completed'), findsNothing);
-    },
-  );
+  for (final locale in ['en', 'fa']) {
+    testWidgets(
+      'settings keep useful controls without endpoint or technical clutter in $locale',
+      (tester) async {
+        final api = SettingsLocalApi();
+        final state = AppState(api: api);
+        addTearDown(state.dispose);
+        await state.initialize(discover: false);
+        await state.updateSettings(state.prefs.copyWith(locale: locale));
+        await mount(tester, state, const SettingsPage());
+        final labels = <String>{};
+        final scrollable = find.byType(Scrollable).first;
+        for (var step = 0; step < 40; step++) {
+          labels.addAll(
+            tester.widgetList<Text>(find.byType(Text)).map((w) => w.data ?? ''),
+          );
+          expect(find.byKey(const Key('catalog-api-endpoint')), findsNothing);
+          final position = tester.state<ScrollableState>(scrollable).position;
+          if (position.pixels >= position.maxScrollExtent) break;
+          await tester.drag(scrollable, const Offset(0, -400));
+          await tester.pumpAndSettle();
+        }
+        final copy = labels.join('\n');
+        expect(copy, isNot(contains(ApiService.iranBaseUrl)));
+        expect(
+          copy,
+          isNot(
+            matches(
+              RegExp(
+                r'API|Iran Catalogue|فهرست ایران|Parallel download segments|بخش‌های همزمان دانلود|Player volume|بلندی صدای پخش',
+              ),
+            ),
+          ),
+        );
+        for (final label
+            in locale == 'en'
+                ? [
+                    'Language',
+                    'Theme',
+                    'Resume from last position',
+                    'Enable subtitles',
+                    'Download on Wi-Fi only',
+                    'Export local library',
+                    'Import local library',
+                    'Clear disposable cache',
+                  ]
+                : [
+                    'زبان',
+                    'پوسته',
+                    'ادامه از آخرین موقعیت',
+                    'نمایش زیرنویس',
+                    'دانلود فقط با وای‌فای',
+                    'خروجی کتابخانه محلی',
+                    'ورود کتابخانه محلی',
+                    'پاک کردن حافظه موقت',
+                  ]) {
+          expect(labels, contains(label));
+        }
+        for (final label
+            in locale == 'en'
+                ? ['Export local library', 'Import local library']
+                : ['خروجی کتابخانه محلی', 'ورود کتابخانه محلی']) {
+          final tile = find.ancestor(
+            of: find.text(label),
+            matching: find.byType(ListTile),
+          );
+          expect(tester.widget<ListTile>(tile).onTap, isNotNull);
+        }
+        expect(api.discoveryChecks, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('More opens a factual privacy and local-data explanation', (
     tester,
@@ -145,20 +193,39 @@ void main() {
     );
     await tester.tap(find.text('Privacy & your data'));
     await tester.pumpAndSettle();
+    expect(find.text('External services'), findsOneWidget);
+    final disclosures = <String>{};
     for (final topic in [
       'On this device',
-      'External API & media',
+      'External services',
       'Sharing & backups',
       'Deleting local data',
-      'Unencrypted HTTP media',
+      'Unencrypted media',
     ]) {
       await tester.scrollUntilVisible(
         find.text(topic),
         250,
         scrollable: find.byType(Scrollable).first,
       );
+      disclosures.addAll(
+        tester.widgetList<Text>(find.byType(Text)).map((w) => w.data ?? ''),
+      );
       expect(find.text(topic), findsOneWidget);
     }
+    final copy = disclosures.join('\n');
+    for (final disclosure in [
+      'No account needed',
+      'recent searches',
+      'IP address',
+      'access tokens',
+      'outside Reelbox’s control',
+      'completed downloads',
+      'unencrypted HTTP',
+      'observe or modify',
+    ]) {
+      expect(copy, contains(disclosure));
+    }
+    expect(copy, isNot(contains('API')));
     expect(tester.takeException(), isNull);
   });
 
@@ -175,13 +242,13 @@ void main() {
     );
     expect(find.text('Notifications for new downloads'), findsOneWidget);
     expect(
-      find.textContaining(
-        'Already-running Android jobs keep their original notification policy',
-      ),
+      find.textContaining('Running downloads keep their notification settings'),
       findsOneWidget,
     );
     expect(
-      find.textContaining('OS-required foreground notifications may remain'),
+      find.textContaining(
+        'Android may still require a foreground notification',
+      ),
       findsOneWidget,
     );
   });

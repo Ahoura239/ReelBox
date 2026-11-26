@@ -82,10 +82,15 @@ class CatalogApi extends ApiService {
   ];
   @override
   Future<List<Map<String, dynamic>>> roles(int posterId) async => [];
+  int commentCalls = 0;
   @override
-  Future<List<Map<String, dynamic>>> comments(int posterId) async => [
-    {'id': 1, 'user': 'Viewer', 'content': 'SGVsbG8=', 'created': 'Today'},
-  ];
+  Future<List<Map<String, dynamic>>> comments(int posterId) async {
+    commentCalls++;
+    return [
+      {'id': 1, 'user': 'Viewer', 'content': 'SGVsbG8='},
+    ];
+  }
+
   @override
   Future<List<Map<String, dynamic>>> subtitles(String kind, int id) async => [];
   final catalogCalls = <Map<String, dynamic>>[];
@@ -156,7 +161,7 @@ Future<AppState> mountCatalog(
 
 void main() {
   testWidgets(
-    'movie detail exposes public quality, local watchlist, read-only decoded comments',
+    'movie detail exposes sources and local watchlist without public comments',
     (tester) async {
       final api = CatalogApi();
       final state = await mountCatalog(
@@ -171,10 +176,12 @@ void main() {
       expect(state.hasSaved(7), isTrue);
       await tester.ensureVisible(find.text('1080p'));
       expect(find.text('1080p'), findsOneWidget);
-      await tester.ensureVisible(find.text('Comments'));
-      await tester.tap(find.text('Comments'));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -1500));
       await tester.pumpAndSettle();
-      expect(find.text('Hello'), findsOneWidget);
+      expect(find.text('Comments'), findsNothing);
+      expect(find.text('نظرات'), findsNothing);
+      expect(find.text('Replies'), findsNothing);
+      expect(api.commentCalls, 0);
       expect(find.textContaining('Sign in'), findsNothing);
       expect(find.byType(TextField), findsNothing);
     },
@@ -255,6 +262,18 @@ void main() {
   ) async {
     final api = CatalogApi();
     final state = await mountCatalog(tester, api, const DiscoverPage());
+    // Home shelves now build only as the owning viewport reaches them.
+    await tester.scrollUntilVisible(
+      find.text('From the server'),
+      240,
+      scrollable: find
+          .descendant(
+            of: find.byType(DiscoverPage),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('From the server'), findsOneWidget);
     expect(find.text('Real fixture'), findsWidgets);
     expect(api.homeCalls, 1);

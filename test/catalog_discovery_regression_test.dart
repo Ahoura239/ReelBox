@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reelbox/data/models.dart';
 import 'package:reelbox/ui/catalog.dart';
@@ -46,28 +47,42 @@ void main() {
     ('Most-viewed movies', 'movie', 0, 'views'),
     ('Most-viewed series', 'serie', 0, 'views'),
   ]) {
-    testWidgets('${preset.$1} uses the original catalog contract', (
-      tester,
-    ) async {
-      final api = DiscoveryApi();
-      await mountCatalog(tester, api, const DiscoverPage());
-      await openDirectory(tester);
-      await tester.scrollUntilVisible(find.text(preset.$1), 300);
-      await tester.ensureVisible(find.text(preset.$1));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(preset.$1));
-      await tester.pumpAndSettle();
-      expect(api.catalogCalls, [
-        for (final page in [0, 1, 2])
-          {
-            'kind': preset.$2,
-            'genre': preset.$3,
-            'country': 0,
-            'order': preset.$4,
-            'page': page,
-          },
-      ]);
-    });
+    testWidgets(
+      '${preset.$1} ${preset.$4 == 'views' ? 'is unavailable on Iran' : 'uses the Iran catalog contract'}',
+      (tester) async {
+        final api = DiscoveryApi();
+        await mountCatalog(tester, api, const DiscoverPage());
+        await openDirectory(tester);
+        if (preset.$4 == 'views') {
+          final list = tester.widget<ListView>(find.byType(ListView));
+          final children =
+              (list.childrenDelegate as SliverChildListDelegate).children;
+          expect(
+            children.whereType<ListTile>().map(
+              (tile) => (tile.title as Text).data,
+            ),
+            isNot(contains(preset.$1)),
+          );
+          expect(api.catalogCalls, isEmpty);
+        } else {
+          await tester.scrollUntilVisible(find.text(preset.$1), 300);
+          await tester.ensureVisible(find.text(preset.$1));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(preset.$1));
+          await tester.pumpAndSettle();
+          expect(api.catalogCalls, [
+            for (final page in [0, 1, 2])
+              {
+                'kind': preset.$2,
+                'genre': preset.$3,
+                'country': 0,
+                'order': preset.$4,
+                'page': page,
+              },
+          ]);
+        }
+      },
+    );
   }
 
   for (final entry in [

@@ -121,6 +121,12 @@ void main() {
       await capture('settings-en');
       await state.updateSettings(state.prefs.copyWith(locale: 'fa'));
       await capture('settings-fa');
+      await state.updateSettings(state.prefs.copyWith(locale: 'en'));
+      await tester.drag(find.byType(ListView), const Offset(0, -10000));
+      expect(find.byKey(const Key('catalog-api-endpoint')), findsNothing);
+      await capture('settings-data-en');
+      await state.updateSettings(state.prefs.copyWith(locale: 'fa'));
+      await capture('settings-data-fa');
       await tester.pumpWidget(const SizedBox());
       state.dispose();
     },

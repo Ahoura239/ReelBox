@@ -106,17 +106,24 @@ final class AndroidPermissionsService extends IOSPermissionsService {
       );
       return PermissionStatus.requestError;
     }
-    permissionStatusCompleter = Completer();
-    final waitForCompletion = await NativeDownloader.methodChannel
-        .invokeMethod<bool>('requestPermission', permissionType.index);
-    if (waitForCompletion == true) {
-      return permissionStatusCompleter!.future;
-    } else {
+    final request = Completer<PermissionStatus>();
+    permissionStatusCompleter = request;
+    try {
+      final waitForCompletion = await NativeDownloader.methodChannel
+          .invokeMethod<bool>('requestPermission', permissionType.index);
+      if (waitForCompletion == true) {
+        // The callback can clear the shared slot before invokeMethod replies.
+        return await request.future;
+      }
       log.warning(
         'Failure to request for permission - was it already granted?',
       );
-      permissionStatusCompleter = null;
       return PermissionStatus.requestError;
+    } finally {
+      // Release only this request's slot, including platform dispatch errors.
+      if (identical(permissionStatusCompleter, request)) {
+        permissionStatusCompleter = null;
+      }
     }
   }
 

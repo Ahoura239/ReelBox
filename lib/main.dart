@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
@@ -13,6 +14,15 @@ export 'app.dart' show MyApp;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    final notice = await rootBundle.loadString(
+      'assets/licenses/LIBVLC-NOTICE.txt',
+    );
+    final license = await rootBundle.loadString('assets/licenses/LGPL-2.1.txt');
+    yield LicenseEntryWithLineBreaks([
+      'LibVLC for Android',
+    ], '$notice\n\n$license');
+  });
   final state = AppState(api: ApiService());
   runApp(
     ReelboxBootstrap(

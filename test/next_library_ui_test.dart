@@ -206,6 +206,27 @@ void main() {
     expect(s.prefs.introCompleted, true);
   });
   testWidgets(
+    'introduction keeps a short description and local-data disclosure',
+    (tester) async {
+      final s = await state();
+      await tester.pumpWidget(host(s, const FirstRunIntroPage()));
+      expect(
+        find.text(
+          'Save films and series, resume watching and download for offline viewing.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('No account needed'), findsOneWidget);
+      expect(
+        find.textContaining('external catalog and media providers'),
+        findsOneWidget,
+      );
+      expect(find.text('English'), findsOneWidget);
+      expect(find.text('فارسی'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'more exposes no removed service links and about uses runtime package info',
     (tester) async {
       final s = await state();
@@ -226,8 +247,26 @@ void main() {
       expect(find.textContaining('8.9.10'), findsOneWidget);
       expect(find.textContaining('456'), findsOneWidget);
       expect(find.textContaining('org.reelbox.app'), findsOneWidget);
-      expect(find.text('Dart runtime'), findsOneWidget);
-      expect(find.text('Playback engine'), findsOneWidget);
+      final signature = find.byKey(const Key('about-project-signature'));
+      expect(signature, findsOneWidget);
+      await tester.ensureVisible(signature);
+      expect(tester.widget<Text>(signature).data, '⌁⟦ᴅ̷ʀ̷ꜱ̷⟧⌁');
+      expect(signature.hitTestable(), findsOneWidget);
+      for (final label in [
+        'Dart runtime',
+        'Playback engine',
+        'Display',
+        'Device platform',
+        'Flutter framework',
+        'Flutter engine revision',
+      ]) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('Open-source licenses'), findsOneWidget);
+      await tester.ensureVisible(find.text('Open-source licenses'));
+      await tester.tap(find.text('Open-source licenses'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage), findsOneWidget);
     },
   );
   testWidgets(

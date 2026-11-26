@@ -219,8 +219,15 @@ abstract base class NativeDownloader extends BaseDownloader {
       // from ParallelDownloadTask
       case ('enqueueChild', final String childTaskJsonString):
         final childTask = await JsonProcessor().decodeTask(childTaskJsonString);
-        Future.delayed(const Duration(milliseconds: 100))
-            .then((_) => FileDownloader().enqueue(childTask));
+        // The parent treats this acknowledgement as proof that a child exists.
+        // Returning before native enqueue finishes strands the parent forever
+        // when WorkManager rejects that child. Return the real result instead.
+        try {
+          return await FileDownloader().enqueue(childTask);
+        } catch (error) {
+          log.warning('Native child enqueue failed', error);
+          return false;
+        }
 
       // from ParallelDownloadTask
       case ('cancelTasksWithId', final String listOfTaskIdsJson):

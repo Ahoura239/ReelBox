@@ -201,21 +201,32 @@ class MediaArtwork extends StatelessWidget {
     if (url.isEmpty || dataSaver || !ContentPolicy.allowsUrl(url)) {
       return SizedBox(width: width, height: height, child: fallback());
     }
-    return Image.network(
-      url,
-      fit: fit,
-      width: width,
-      height: height,
-      cacheWidth: width == null
-          ? 480
-          : (width! * MediaQuery.devicePixelRatioOf(context)).round().clamp(
-              1,
-              1200,
-            ),
-      errorBuilder: (_, _, _) =>
-          SizedBox(width: width, height: height, child: fallback()),
-      loadingBuilder: (_, child, progress) =>
-          progress == null ? child : fallback(),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // A parent SizedBox often supplies thumbnail dimensions instead of the
+        // optional widget width. Decode for that slot, not the 480px fallback.
+        final preferredWidth = width ??
+            (constraints.hasBoundedWidth ? constraints.maxWidth : null);
+        final logicalWidth = preferredWidth == null
+            ? null
+            : constraints.constrainWidth(preferredWidth);
+        final cacheWidth = logicalWidth == null || !logicalWidth.isFinite
+            ? 480
+            : (logicalWidth * MediaQuery.devicePixelRatioOf(context))
+                .ceil()
+                .clamp(1, 1200);
+        return Image.network(
+          url,
+          fit: fit,
+          width: width,
+          height: height,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, _, _) =>
+              SizedBox(width: width, height: height, child: fallback()),
+          loadingBuilder: (_, child, progress) =>
+              progress == null ? child : fallback(),
+        );
+      },
     );
   }
 }
@@ -398,8 +409,11 @@ class PosterRail extends StatelessWidget {
 }
 
 class PosterGrid extends StatelessWidget {
-  const PosterGrid({super.key, required this.items});
+  const PosterGrid({super.key, required this.items, this.sliver = false});
   final List<TitleRecord> items;
+
+  /// Compose directly into the owning viewport instead of measuring every row.
+  final bool sliver;
   @override
   Widget build(BuildContext context) {
     final visible = items
@@ -410,13 +424,15 @@ class PosterGrid extends StatelessWidget {
               ContentPolicy.allowsTitleJson(item.toJson()),
         )
         .toList();
-    if (visible.isEmpty) return const SizedBox.shrink();
+    if (visible.isEmpty) {
+      return sliver
+          ? const SliverToBoxAdapter(child: SizedBox.shrink())
+          : const SizedBox.shrink();
+    }
     final state = AppScope.of(context);
+    final Widget content;
     if (state.prefs.compactCatalog) {
-      return ListView.separated(
-        padding: const EdgeInsets.all(16),
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
+      content = SliverList.separated(
         itemCount: visible.length,
         separatorBuilder: (_, _) => const Divider(height: 8),
         itemBuilder: (context, index) {
@@ -464,19 +480,28 @@ class PosterGrid extends StatelessWidget {
           );
         },
       );
+    } else {
+      content = SliverGrid.builder(
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 190,
+          childAspectRatio: .56,
+          mainAxisSpacing: 20,
+          crossAxisSpacing: 14,
+        ),
+        itemCount: visible.length,
+        itemBuilder: (_, index) => PosterCard(title: visible[index]),
+      );
     }
-    return GridView.builder(
+    final padded = SliverPadding(
       padding: const EdgeInsets.all(16),
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 190,
-        childAspectRatio: .56,
-        mainAxisSpacing: 20,
-        crossAxisSpacing: 14,
-      ),
-      itemCount: visible.length,
-      itemBuilder: (_, index) => PosterCard(title: visible[index]),
+      sliver: content,
     );
+    return sliver
+        ? padded
+        : CustomScrollView(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            slivers: [padded],
+          );
   }
 }

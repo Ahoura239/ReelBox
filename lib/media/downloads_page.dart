@@ -1,11 +1,203 @@
 import 'dart:async';
 
+import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/models.dart';
 import '../state/app_state.dart';
 import 'download_service.dart';
 import 'player_page.dart';
+
+/// Preserve the actual failure instead of suggesting an unrelated source fix.
+String downloadErrorMessage(Object error) => switch (error) {
+  PlatformException(:final message, :final code) =>
+    message?.trim().isNotEmpty == true ? message! : code,
+  StateError(:final message) => message.toString(),
+  UnsupportedError(:final message) => message ?? error.toString(),
+  _ => error.toString(),
+};
+
+/// Renders the service snapshot only; no estimated progress, speed or ETA.
+class DownloadTransferDetails extends StatelessWidget {
+  const DownloadTransferDetails({super.key, required this.entry});
+  final DownloadEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = switch (entry.taskStatus) {
+      TaskStatus.enqueued =>
+        entry.task.requiresWiFi
+            ? tr(context, 'Queued · Wi-Fi required', 'در صف · نیازمند وای‌فای')
+            : tr(context, 'Queued', 'در صف'),
+      TaskStatus.running => tr(context, 'Downloading', 'در حال دانلود'),
+      TaskStatus.waitingToRetry => tr(
+        context,
+        'Waiting to retry',
+        'در انتظار تلاش دوباره',
+      ),
+      TaskStatus.paused => tr(context, 'Paused', 'متوقف‌شده'),
+      TaskStatus.complete => tr(context, 'Downloaded', 'دانلودشده'),
+      TaskStatus.failed => tr(context, 'Failed', 'ناموفق'),
+      TaskStatus.canceled => tr(context, 'Canceled', 'لغوشده'),
+      TaskStatus.notFound => tr(context, 'Source not found', 'منبع پیدا نشد'),
+    };
+    final measured =
+        entry.totalBytes > 0 || entry.progress > 0 || entry.isComplete;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(status),
+        const SizedBox(height: 10),
+        LinearProgressIndicator(
+          value: measured
+              ? entry.progress
+              : entry.isActive
+              ? null
+              : 0,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          [
+            if (measured) '${(entry.progress * 100).round()}%',
+            if (entry.receivedBytes > 0 || entry.totalBytes > 0)
+              '${_bytes(entry.receivedBytes)} / ${entry.totalBytes > 0 ? _bytes(entry.totalBytes) : '—'}',
+            if (entry.taskStatus == TaskStatus.running && entry.speed > 0)
+              '${_bytes(entry.speed.round())}/s',
+          ].join(' · '),
+          textDirection: TextDirection.ltr,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (entry.error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              entry.error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Labeled primary operations; pending native acknowledgments disable repeats.
+class DownloadControls extends StatefulWidget {
+  const DownloadControls({
+    super.key,
+    required this.entry,
+    required this.onPause,
+    required this.onResume,
+    required this.onRetry,
+    required this.onCancel,
+  });
+  final DownloadEntry entry;
+  final Future<void> Function() onPause, onResume, onRetry, onCancel;
+
+  @override
+  State<DownloadControls> createState() => _DownloadControlsState();
+}
+
+class _DownloadControlsState extends State<DownloadControls> {
+  bool _busy = false;
+
+  Future<void> _run(Future<void> Function() operation) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await operation();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(downloadErrorMessage(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      if (widget.entry.canPause)
+        FilledButton.tonalIcon(
+          onPressed: _busy ? null : () => _run(widget.onPause),
+          icon: const Icon(Icons.pause),
+          label: Text(tr(context, 'Pause', 'توقف')),
+        ),
+      if (widget.entry.canResume)
+        FilledButton.tonalIcon(
+          onPressed: _busy ? null : () => _run(widget.onResume),
+          icon: const Icon(Icons.play_arrow),
+          label: Text(tr(context, 'Resume', 'ادامه')),
+        ),
+      if (!widget.entry.isActive &&
+          !widget.entry.canResume &&
+          !widget.entry.isComplete)
+        FilledButton.tonalIcon(
+          onPressed: _busy ? null : () => _run(widget.onRetry),
+          icon: const Icon(Icons.refresh),
+          label: Text(tr(context, 'Retry', 'تلاش دوباره')),
+        ),
+      if (widget.entry.isActive || widget.entry.canResume)
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _run(widget.onCancel),
+          icon: const Icon(Icons.cancel_outlined),
+          label: Text(tr(context, 'Cancel', 'لغو')),
+        ),
+      if (_busy)
+        const SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+    ],
+  );
+}
+
+/// Optional handoff stays secondary to Reelbox's own queue and controls.
+class ExternalDownloadMenu extends StatelessWidget {
+  const ExternalDownloadMenu({super.key, required this.onSelected});
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+    tooltip: tr(context, 'More download options', 'گزینه‌های بیشتر دانلود'),
+    icon: const Icon(Icons.more_vert),
+    onSelected: onSelected,
+    itemBuilder: (_) => [
+      PopupMenuItem(
+        value: 'ask',
+        child: Text(
+          tr(context, 'Choose external downloader…', 'انتخاب دانلودر بیرونی…'),
+        ),
+      ),
+      PopupMenuItem(
+        value: 'ADM',
+        child: Text(
+          tr(context, 'External downloader: ADM', 'دانلودر بیرونی: ADM'),
+        ),
+      ),
+      PopupMenuItem(
+        value: 'IDM',
+        child: Text(
+          tr(context, 'External downloader: IDM', 'دانلودر بیرونی: IDM'),
+        ),
+      ),
+    ],
+  );
+}
+
+String _bytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+}
 
 class DownloadsPage extends StatefulWidget {
   const DownloadsPage({super.key});
@@ -141,7 +333,8 @@ class _DownloadsPageState extends State<DownloadsPage> {
                                 if (entry.episodeTitle.isNotEmpty)
                                   Text(entry.episodeTitle),
                                 const SizedBox(height: 6),
-                                Text('${entry.quality} · ${entry.status}'),
+                                if (entry.quality.isNotEmpty)
+                                  Text(entry.quality),
                                 if (entry.isSegmented)
                                   Text(
                                     tr(
@@ -154,55 +347,18 @@ class _DownloadsPageState extends State<DownloadsPage> {
                                         .bodySmall,
                                   ),
                                 const SizedBox(height: 10),
-                                LinearProgressIndicator(
-                                  value:
-                                      entry.isSegmented ||
-                                          entry.totalBytes > 0 ||
-                                          entry.isComplete
-                                      ? entry.progress
-                                      : null,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '${(entry.progress * 100).round()}% · ${_bytes(entry.receivedBytes)} / ${entry.totalBytes > 0 ? _bytes(entry.totalBytes) : '—'}${entry.speed > 0 ? ' · ${_bytes(entry.speed.round())}/s' : ''}',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                                if (entry.error.isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 8),
-                                    child: Text(
-                                      entry.error,
-                                      style: TextStyle(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .error,
-                                      ),
-                                    ),
-                                  ),
+                                DownloadTransferDetails(entry: entry),
                                 Wrap(
                                   spacing: 8,
                                   children: [
-                                    if (entry.canPause)
-                                      IconButton(
-                                        tooltip: tr(context, 'Pause', 'توقف'),
-                                        icon: const Icon(Icons.pause),
-                                        onPressed: () =>
-                                            action(service.pause(entry)),
-                                      ),
-                                    if (entry.canResume)
-                                      IconButton(
-                                        tooltip: tr(context, 'Resume', 'ادامه'),
-                                        icon: const Icon(Icons.play_arrow),
-                                        onPressed: () =>
-                                            action(service.resume(entry)),
-                                      ),
-                                    if (entry.isActive)
-                                      IconButton(
-                                        tooltip: tr(context, 'Cancel', 'لغو'),
-                                        icon: const Icon(Icons.cancel_outlined),
-                                        onPressed: () =>
-                                            action(service.cancel(entry)),
-                                      ),
+                                    DownloadControls(
+                                      key: ValueKey('controls:${entry.id}'),
+                                      entry: entry,
+                                      onPause: () => service.pause(entry),
+                                      onResume: () => service.resume(entry),
+                                      onRetry: () => service.retry(entry),
+                                      onCancel: () => service.cancel(entry),
+                                    ),
                                     if (entry.isComplete) ...[
                                       FilledButton.tonalIcon(
                                         icon: const Icon(Icons.play_arrow),
@@ -238,54 +394,13 @@ class _DownloadsPageState extends State<DownloadsPage> {
                                       ),
                                     ],
                                     if (!entry.isSegmented)
-                                      PopupMenuButton<String>(
-                                        tooltip: tr(
-                                          context,
-                                          'External downloader',
-                                          'دانلودر بیرونی',
-                                        ),
-                                        icon: const Icon(
-                                          Icons.download_for_offline_outlined,
-                                        ),
+                                      ExternalDownloadMenu(
                                         onSelected: (package) => action(
                                           service.externalDownloader(
                                             entry,
                                             packageName: package,
                                           ),
                                         ),
-                                        itemBuilder: (_) => [
-                                          PopupMenuItem(
-                                            value: 'ask',
-                                            child: Text(
-                                              tr(
-                                                context,
-                                                'Choose downloader…',
-                                                'انتخاب دانلودر…',
-                                              ),
-                                            ),
-                                          ),
-                                          const PopupMenuItem(
-                                            value: 'ADM',
-                                            child: Text('ADM'),
-                                          ),
-                                          const PopupMenuItem(
-                                            value: 'IDM',
-                                            child: Text('IDM'),
-                                          ),
-                                        ],
-                                      ),
-                                    if (!entry.isActive &&
-                                        !entry.canResume &&
-                                        !entry.isComplete)
-                                      IconButton(
-                                        tooltip: tr(
-                                          context,
-                                          'Retry',
-                                          'تلاش دوباره',
-                                        ),
-                                        icon: const Icon(Icons.refresh),
-                                        onPressed: () =>
-                                            action(service.retry(entry)),
                                       ),
                                     IconButton(
                                       tooltip: tr(
@@ -379,14 +494,5 @@ class _DownloadsPageState extends State<DownloadsPage> {
         ),
       ),
     );
-  }
-
-  String _bytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 }

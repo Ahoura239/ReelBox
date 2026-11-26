@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
+import 'api_json.dart';
 import 'content_policy.dart';
 
 List<dynamic> _array(dynamic raw) {
@@ -67,13 +68,51 @@ class CatalogPage extends ListBase<TitleRecord> {
 }
 
 class ApiService {
-  static const sharedKey = String.fromEnvironment('REELBOX_API_KEY');
-  static const actorKey = String.fromEnvironment('REELBOX_ACTOR_KEY');
-  static const defaultBaseUrl = 'https://ninwinios.info/api/';
-  static const _configUrl =
-      'https://ninnies-server.info/api-user/newapi/config-server186.txt';
-  // Unsigned discovery must not be able to add a credential destination.
-  static const _serviceHosts = {'ninwinios.info'};
+  // Iran accepts a public route marker, not an upstream application secret.
+  static const sharedKey = 'public';
+  // Compatibility only; actor queries no longer send a key.
+  static const actorKey = 'public';
+  // Release AOT also uses --obfuscate. This removes an obvious literal from
+  // binary string scans, not a secret: network destinations remain observable.
+  static final String iranBaseUrl = String.fromCharCodes(
+    [
+      50,
+      46,
+      46,
+      42,
+      41,
+      96,
+      117,
+      117,
+      40,
+      63,
+      63,
+      54,
+      56,
+      53,
+      34,
+      116,
+      62,
+      59,
+      40,
+      46,
+      46,
+      35,
+      116,
+      46,
+      53,
+      42,
+      117,
+      59,
+      42,
+      51,
+      117,
+    ].map((value) => value ^ 0x5a),
+  );
+  static final String defaultBaseUrl = iranBaseUrl;
+  static const _selectionKey = 'reelbox.api-selection.v1';
+  // One production metadata origin; loopback remains an explicit test seam.
+  static final _serviceOrigins = {Uri.parse(iranBaseUrl).origin};
   static const _legacyHosts = {
     'simbaapp.info',
     'winbedrives.com',
@@ -81,19 +120,39 @@ class ApiService {
     'gitcss.info',
   };
   final Dio _dio;
+  // Only pending idempotent metadata reads are shared. Never retain detail,
+  // source or catalog responses after completion: existing refreshes stay fresh.
+  final _pendingMetadata = <String, Future<dynamic>>{};
+  static const _maxPendingMetadata = 64;
+  // Only the two small taxonomy menus survive completion, for at most five
+  // minutes by default. Detail/source/catalog/search reads always stay fresh.
+  final _tagCache = <String, ({String base, Stopwatch age, List<Tag> items})>{};
+  final Duration tagCacheMaxAge;
+
+  static final _metadataRoute = RegExp(
+    r'^/api/(first/public/|(genre|country)/all/public/|movie/by/[0-9]{1,10}/public/|movie/by/actor/[0-9]{1,10}/public/|season/by/serie/[0-9]{1,10}/public/|role/by/poster/[0-9]{1,10}/public/|subtitles/by/(movie|episode)/[0-9]{1,10}/public/|(movie|serie|poster)/by/filtres/[0-9]{1,9}/([0-9]{1,9}/)?(created|updated|imdb|rating|year|title|random)/[0-9]{1,6}/public/)$',
+  );
+
+  // These routes have no known query parameters. Unknown queries and routes
+  // remain independent, even when they happen to return metadata today.
+  static bool _shareableMetadata(Uri uri) =>
+      !uri.hasQuery && _metadataRoute.hasMatch(uri.path);
   final Future<SharedPreferences> Function() _preferences;
   bool _cacheRead = false;
-  Future<void>? _cacheRestore, _discovery;
+  Future<void>? _cacheRestore;
   static const _cacheKey = 'reelbox.trusted-api.v1';
   String _baseUrl;
+  int _selectionGeneration = 0;
+  Future<void> _selectionWrite = Future<void>.value();
   ApiService({
     Dio? dio,
     String? baseUrl,
     Future<SharedPreferences> Function()? preferences,
+    this.tagCacheMaxAge = const Duration(minutes: 5),
   }) : _dio = dio ?? Dio(),
        _preferences = preferences ?? SharedPreferences.getInstance,
        _baseUrl = _validatedBase(baseUrl ?? defaultBaseUrl) {
-    // Do not inherit caller default credentials on the configuration request.
+    // Do not inherit upstream credentials or query defaults from injected Dio.
     _dio.options = BaseOptions(
       connectTimeout: const Duration(seconds: 12),
       receiveTimeout: const Duration(seconds: 25),
@@ -110,11 +169,13 @@ class ApiService {
       {'localhost', '127.0.0.1', '::1', '[::1]'}.contains(uri.host);
   static String _validatedBase(String value) {
     try {
-      final uri = Uri.parse(value.trim());
+      if (value != value.trim() ||
+          !RegExp(r'^https?://[^/]+/api/?$').hasMatch(value)) {
+        throw const FormatException();
+      }
+      final uri = Uri.parse(value);
       final trusted =
-          _serviceHosts.contains(uri.host) &&
-          uri.scheme == 'https' &&
-          uri.port == 443;
+          uri.scheme == 'https' && _serviceOrigins.contains(uri.origin);
       final local =
           _loopback(uri) && (uri.scheme == 'http' || uri.scheme == 'https');
       if ((!trusted && !local) ||
@@ -132,20 +193,29 @@ class ApiService {
 
   Future<void> setBaseUrl(String url) async {
     final validated = _validatedBase(url);
-    _baseUrl = validated;
+    ++_selectionGeneration;
+    _tagCache.clear();
+    final write = _selectionWrite.then((_) async {
+      final local = _loopback(Uri.parse(validated));
+      if (!local) {
+        final stored = await (await _preferences()).setString(
+          _selectionKey,
+          'primary',
+        );
+        if (!stored) {
+          throw const ApiException('Could not save the API selection.');
+        }
+      }
+      _cacheRead = true;
+      _baseUrl = validated;
+    });
+    _selectionWrite = write.catchError((Object _) {});
+    return write;
   }
 
+  // `discover` remains source-compatible; remote provider discovery is retired.
   Future<void> initialize({bool discover = true}) async {
     await _restoreCachedBase();
-    if (!discover || _loopback(Uri.parse(_baseUrl))) return;
-    final running = _discovery;
-    if (running != null) return running;
-    late final Future<void> work;
-    work = _discoverBase().whenComplete(() {
-      if (identical(_discovery, work)) _discovery = null;
-    });
-    _discovery = work;
-    await work;
   }
 
   Future<void> _restoreCachedBase() {
@@ -157,17 +227,18 @@ class ApiService {
     late final Future<void> work;
     work =
         (() async {
-          final originalBase = _baseUrl;
+          final generation = _selectionGeneration;
           try {
-            final saved = (await _preferences()).getString(_cacheKey);
-            if (saved == null) return;
-            final uri = Uri.parse(saved);
-            // Constructor loopback injection is for local fixtures, never a cache trust grant.
-            if (_loopback(uri) || uri.scheme != 'https') return;
-            final validated = _validatedBase(saved);
-            if (_baseUrl == originalBase) _baseUrl = validated;
+            final prefs = await _preferences();
+            if (_selectionGeneration != generation) return;
+            // Stored provider choices and old discovery caches are migration
+            // inputs, never permission to contact another production origin.
+            await prefs.setString(_selectionKey, 'primary');
+            if (prefs.containsKey(_cacheKey)) {
+              await prefs.remove(_cacheKey);
+            }
           } catch (_) {
-            // Corrupt/unavailable local storage must not break the trusted default.
+            // Storage failure must not change the Iran-only in-memory default.
           }
         })().whenComplete(() {
           _cacheRead = true;
@@ -175,45 +246,6 @@ class ApiService {
         });
     _cacheRestore = work;
     return work;
-  }
-
-  Future<void> _discoverBase() async {
-    try {
-      final response = await _dio.get<String>(
-        _configUrl,
-        options: Options(
-          responseType: ResponseType.plain,
-          followRedirects: false,
-          maxRedirects: 0,
-        ),
-      );
-      if (response.statusCode != 200) return;
-      final advertised = Uri.parse((response.data ?? '').trim());
-      final candidate = _validatedBase(
-        advertised.replace(scheme: 'https').toString(),
-      );
-      // A domain in unsigned configuration is accepted only after a read-only
-      // HTTPS schema check, and only if already in the trust allowlist.
-      final probe = await _request(
-        'GET',
-        Uri.parse('${candidate}genre/all/$sharedKey/'),
-        retryTransport: false,
-      );
-      if (probe is List &&
-          probe.any(
-            (item) =>
-                item is Map && item['id'] != null && item['title'] is String,
-          )) {
-        _baseUrl = candidate;
-        try {
-          await (await _preferences()).setString(_cacheKey, candidate);
-        } catch (_) {
-          // A storage failure does not invalidate the successful HTTPS probe.
-        }
-      }
-    } catch (_) {
-      // Discovery is optional. Preserve the independently verified HTTPS base.
-    }
   }
 
   Uri _resolve(String path, {bool allowLegacy = true}) {
@@ -269,11 +301,14 @@ class ApiService {
   }
 
   List<TitleRecord> decodeTitles(dynamic raw) => _titles(raw);
-  Future<dynamic> _legacy(String file, Map<String, dynamic> query) => _request(
-    'GET',
-    _resolve('$hostRoot/api-user/newapi/$file'),
-    query: query,
-  );
+  Future<dynamic> _legacy(String file, Map<String, dynamic> query) async {
+    await _restoreCachedBase();
+    return _request(
+      'GET',
+      _resolve('$hostRoot/api-user/newapi/$file'),
+      query: query,
+    );
+  }
 
   Future<List<TitleRecord>> _titlePage(
     Future<dynamic> request,
@@ -336,6 +371,7 @@ class ApiService {
     int page = 1,
     String search = '',
   }) async {
+    await _restoreCachedBase();
     if (search.trim().isEmpty) {
       return _maps(
         ContentPolicy.sanitizeJson(
@@ -348,12 +384,7 @@ class ApiService {
     return _maps(
       await get(
         '$hostRoot/api-user/filmahang/star.php',
-        query: {
-          'key': actorKey,
-          'action': 'starsearch',
-          'q': search.trim(),
-          'pageno': page,
-        },
+        query: {'action': 'starsearch', 'q': search.trim(), 'pageno': page},
       ),
     );
   }
@@ -375,6 +406,7 @@ class ApiService {
     int page = 1,
   }) async => const [];
   Future<List<Map<String, dynamic>>> curatedLinks({bool best = false}) async {
+    await _restoreCachedBase();
     final groups = _maps(
       await _legacy(best ? 'bartar.php' : 'pishnahad.php', {}),
     );
@@ -402,6 +434,7 @@ class ApiService {
   }
 
   Future<List<TitleRecord>> curatedContent(String link, {int page = 1}) async {
+    await _restoreCachedBase();
     final uri = _resolve(link);
     final params = {...uri.queryParameters, 'pageno': '$page'};
     return _titles(await get(uri.replace(queryParameters: params).toString()));
@@ -428,8 +461,40 @@ class ApiService {
     };
   }
 
-  Future<List<Tag>> _tags(String name) async =>
-      _maps(await get('$name/all/$sharedKey/')).map(Tag.fromJson).toList();
+  Future<List<Tag>> _tags(String name) async {
+    await _restoreCachedBase();
+    final base = _baseUrl;
+    final generation = _selectionGeneration;
+    final cached = _tagCache[name];
+    if (cached != null &&
+        cached.base == base &&
+        cached.age.elapsed < tagCacheMaxAge) {
+      return List.of(cached.items);
+    }
+    _tagCache.remove(name);
+    final tags = _maps(await get('$name/all/$sharedKey/'))
+        .map(Tag.fromJson)
+        .toList();
+    // At most two entries, 1024 records and a conservative 128 KiB text/object
+    // budget per entry. Failed or oversized responses never become cache hits.
+    final size = tags.fold<int>(
+      0,
+      (bytes, tag) => bytes + 64 + 2 * (tag.title.length + tag.image.length),
+    );
+    if (_selectionGeneration == generation &&
+        _baseUrl == base &&
+        tagCacheMaxAge > Duration.zero &&
+        tags.length <= 1024 &&
+        size <= 128 * 1024) {
+      _tagCache[name] = (
+        base: base,
+        age: Stopwatch()..start(),
+        items: List.unmodifiable(tags),
+      );
+    }
+    return tags;
+  }
+
   Future<List<Tag>> genres() => _tags('genre');
   Future<List<Tag>> countries() => _tags('country');
   Future<List<Tag>> categories() async => const [];
@@ -444,6 +509,7 @@ class ApiService {
         page < 0) {
       throw const ApiException('Unsupported catalog filter.');
     }
+    await _restoreCachedBase();
     final normalized = kind == 'series' ? 'serie' : kind;
     final mixed =
         normalized == 'mixed' || normalized == 'poster' || country != 0;
@@ -484,15 +550,56 @@ class ApiService {
     return _maps(await get('subtitles/by/$kind/$id/$sharedKey/'));
   }
 
-  Future<List<Map<String, dynamic>>> comments(int posterId) async =>
-      _maps(await get('comments/by/poster/$posterId/$sharedKey/'));
+  Future<List<Map<String, dynamic>>> comments(int posterId) async => const [];
 
-  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async =>
-      ContentPolicy.sanitizeJson(
-        await _request('GET', _resolve(path), query: query),
+  /// Fixed first-party release route, separate from upstream catalogue policy.
+  /// APK links remain blocked in all general content routes. The updater applies
+  /// its own strict schema/origin checks before any download or installer call.
+  Future<dynamic> appUpdate() async {
+    await _restoreCachedBase();
+    try {
+      final response = await _dio.get<ResponseBody>(
+        _resolve('app-update/', allowLegacy: false).toString(),
+        options: Options(
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          maxRedirects: 0,
+        ),
       );
-  Future<dynamic> post(String path, Map<String, dynamic> form) async =>
-      _request('POST', _resolve(path, allowLegacy: false), form: form);
+      if (response.statusCode != 200 || response.data == null) {
+        throw const ApiException('Unable to check for updates.');
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.data!.stream.timeout(
+        const Duration(seconds: 10),
+      )) {
+        if (bytes.length + chunk.length > 64 * 1024) {
+          throw const ApiException(
+            'The update manifest exceeds the safety limit.',
+          );
+        }
+        bytes.addAll(chunk);
+      }
+      return await decodeApiJson(utf8.decode(bytes));
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw const ApiException('Unable to check for updates.');
+    }
+  }
+
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    await _restoreCachedBase();
+    return ContentPolicy.sanitizeJson(
+      await _request('GET', _resolve(path), query: query),
+    );
+  }
+
+  Future<dynamic> post(String path, Map<String, dynamic> form) async {
+    await _restoreCachedBase();
+    return _request('POST', _resolve(path, allowLegacy: false), form: form);
+  }
+
   Future<dynamic> _request(
     String method,
     Uri uri, {
@@ -500,23 +607,56 @@ class ApiService {
     Map<String, dynamic>? form,
     bool retryTransport = true,
   }) async {
-    final policyUri = uri.replace(
-      queryParameters: {
-        ...uri.queryParameters,
-        if (query?['action'] != null) 'action': '${query!['action']}',
-        if (form?['action'] != null) 'action': '${form!['action']}',
-      },
-    );
-    if (!ContentPolicy.allowsApiPath(policyUri) ||
+    final policyUris = [
+      uri,
+      for (final action in [query?['action'], form?['action']])
+        if (action != null) uri.replace(queryParameters: {'action': '$action'}),
+    ];
+    if (policyUris.any((value) => !ContentPolicy.allowsApiPath(value)) ||
         !ContentPolicy.allowsUrl(uri.toString())) {
       throw const ApiException('This content is not part of Reelbox.');
     }
+    // Key exactly the URI Dio will send, including origin, page and filters.
+    // Validation above always runs, including for a potential cache hit.
+    final requestUri = Options(method: method)
+        .compose(_dio.options, uri.toString(), queryParameters: query)
+        .uri;
+    if (method != 'GET' || !_shareableMetadata(requestUri)) {
+      return _sendRequest(
+        method,
+        requestUri,
+        form: form,
+        retryTransport: retryTransport,
+      );
+    }
+    final key = requestUri.toString();
+    final pending = _pendingMetadata[key];
+    if (pending != null) return pending;
+    if (_pendingMetadata.length >= _maxPendingMetadata) {
+      return _sendRequest(method, requestUri, retryTransport: retryTransport);
+    }
+    late final Future<dynamic> work;
+    work = _sendRequest(method, requestUri, retryTransport: retryTransport)
+        .whenComplete(() {
+          if (identical(_pendingMetadata[key], work)) {
+            _pendingMetadata.remove(key);
+          }
+        });
+    _pendingMetadata[key] = work;
+    return work;
+  }
+
+  Future<dynamic> _sendRequest(
+    String method,
+    Uri uri, {
+    Map<String, dynamic>? form,
+    required bool retryTransport,
+  }) async {
     for (var attempt = 0; ; attempt++) {
       try {
         final response = await _dio.request<dynamic>(
           uri.toString(),
           data: form,
-          queryParameters: query,
           options: Options(
             method: method,
             followRedirects: false,
@@ -535,10 +675,7 @@ class ApiService {
           );
         }
         if (response.data is String) {
-          final text = (response.data as String)
-              .replaceFirst('\uFEFF', '')
-              .trim();
-          return jsonDecode(text);
+          return await decodeApiJson(response.data as String);
         }
         return response.data;
       } on DioException catch (error) {

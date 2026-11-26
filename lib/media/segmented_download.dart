@@ -166,7 +166,7 @@ class SegmentedDownload {
 
   static bool _local(String name) =>
       RegExp(r'^[a-zA-Z0-9_.-]+$').hasMatch(name) && !name.startsWith('.');
-  Future<List<OfflinePackage>> recover() async {
+  Future<List<OfflinePackage>> recover({bool verifyCompleted = true}) async {
     if (!await root.exists()) return [];
     final result = <OfflinePackage>[];
     await for (final dir in root.list(followLinks: false)) {
@@ -186,7 +186,7 @@ class SegmentedDownload {
           p.status = 'paused';
           await _save(p);
         }
-        if (p.status == 'complete' && !await validate(p.id)) {
+        if (verifyCompleted && p.status == 'complete' && !await validate(p.id)) {
           p.status = 'failed';
           p.error = 'Offline files are missing or damaged; retry to repair.';
           await _save(p);

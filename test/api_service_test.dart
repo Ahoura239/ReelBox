@@ -119,12 +119,7 @@ void main() {
       {'action': 'best-rand-year', 'pageno': '3'},
       {'action': 'search-trand', 'pageno': '1'},
       {'action': 'all-actor', 'pageno': '2'},
-      {
-        'key': const String.fromEnvironment('REELBOX_ACTOR_KEY'),
-        'action': 'starsearch',
-        'q': 'Tom & ب',
-        'pageno': '3',
-      },
+      {'action': 'starsearch', 'q': 'Tom & ب', 'pageno': '3'},
     ]);
     expect(
       adapter.requests.every((request) => request.method == 'GET'),
@@ -152,7 +147,7 @@ void main() {
     expect(links.single['title'], 'ترسناک');
     expect(
       links.single['link'],
-      'https://ninwinios.info/api-user/newapi/filter.php?action=pishnahad&garid=1&pageno=',
+      'https://reelbox.dartty.top/api-user/newapi/filter.php?action=pishnahad&garid=1&pageno=',
     );
     await api.curatedLinks(best: true);
     final titles = await api.curatedContent(
@@ -170,7 +165,7 @@ void main() {
     );
   });
   test(
-    'public catalog endpoints preserve original routes and zero-based pages',
+    'public catalog endpoints use public tokens and preserve zero-based pages',
     () async {
       final movie = jsonDecode(
         File('test/fixtures/movie.json').readAsStringSync(),
@@ -222,7 +217,7 @@ void main() {
       await api.subtitles('movie', 35721);
       await api.subtitles('episode', 72819);
       await api.comments(35721);
-      const k = ApiService.sharedKey;
+      const k = 'public';
       expect(adapter.requests.map((r) => r.uri.path).toList(), [
         '/api/first/$k/',
         '/api/genre/all/$k/',
@@ -237,7 +232,6 @@ void main() {
         '/api/role/by/poster/35721/$k/',
         '/api/subtitles/by/movie/35721/$k/',
         '/api/subtitles/by/episode/72819/$k/',
-        '/api/comments/by/poster/35721/$k/',
       ]);
     },
   );
@@ -295,7 +289,7 @@ void main() {
       );
       expect(
         adapter.requests.single.uri.toString(),
-        'https://ninwinios.info/api-user/newapi/filter.php?action=best&x=a%2Fb',
+        'https://reelbox.dartty.top/api-user/newapi/filter.php?action=best&x=a%2Fb',
       );
     },
   );
@@ -358,7 +352,7 @@ void main() {
     },
   );
   test(
-    'discovery upgrades advertised HTTP but rejects unsigned unknown hosts',
+    'removed discovery ignores advertisements and inherits no credentials',
     () async {
       for (final candidate in [
         'http://ninwinios.info/api/',
@@ -377,9 +371,11 @@ void main() {
         final api = ApiService(dio: dio);
         await api.initialize();
         expect(api.baseUrl, ApiService.defaultBaseUrl);
+        expect(adapter.requests, isEmpty);
+        await api.genres();
         expect(
           adapter.requests.first.uri.toString(),
-          'https://ninnies-server.info/api-user/newapi/config-server186.txt',
+          '${ApiService.iranBaseUrl}genre/all/public/',
         );
         expect(
           adapter.requests.every(
@@ -429,7 +425,7 @@ void main() {
     },
   );
   test(
-    'HTTPS relative route uses timeouts, correct shared key and JSON decoding',
+    'HTTPS relative route uses timeouts, public marker and JSON decoding',
     () async {
       final adapter = StubAdapter(
         (_) => jsonBody([
@@ -441,12 +437,9 @@ void main() {
       await api.initialize(discover: false);
       final result = await api.get('genre/all/${ApiService.sharedKey}/');
       expect(result[0]['id'], 1);
-      expect(
-        ApiService.sharedKey,
-        const String.fromEnvironment('REELBOX_API_KEY'),
-      );
-      expect(api.baseUrl, 'https://ninwinios.info/api/');
-      expect(api.hostRoot, 'https://ninwinios.info');
+      expect(ApiService.sharedKey, 'public');
+      expect(api.baseUrl, ApiService.iranBaseUrl);
+      expect(api.hostRoot, 'https://reelbox.dartty.top');
       final request = adapter.requests.single;
       expect(
         request.uri.toString(),

@@ -232,6 +232,8 @@ void main() {
         250,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('Real actor'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Real actor'));
       await tester.pumpAndSettle();
       expect(find.text('Actor biography'), findsOneWidget);
@@ -243,6 +245,8 @@ void main() {
         250,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('Country eight'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Country eight'));
       await tester.pumpAndSettle();
       expect(find.byType(BrowsePage), findsOneWidget);

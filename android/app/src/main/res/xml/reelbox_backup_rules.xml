@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- A recipient device must make its own choice; never transfer the random fallback ID. -->
+    <exclude domain="sharedpref" path="reelbox_usage.xml" />
+</full-backup-content>

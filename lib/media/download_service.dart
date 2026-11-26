@@ -221,6 +221,7 @@ DownloadTask createDirectDownloadTask({
   required MediaSource source,
   required AppSettings preferences,
   EpisodeRecord? episode,
+  bool supportsParallel = false,
 }) {
   final task = DownloadTask(
     taskId: id,
@@ -251,7 +252,9 @@ DownloadTask createDirectDownloadTask({
     ),
   );
 
-  if (preferences.parallelDownloads <= 1) return task;
+  // A normal GET is the compatibility path. Multipart workers require HEAD,
+  // a known length and advertised byte ranges; settings alone prove none of it.
+  if (preferences.parallelDownloads <= 1 || !supportsParallel) return task;
   // 9.6.5 exposes real HTTP range chunk tasks, not concurrent whole-file copies.
   return ParallelDownloadTask(
     taskId: task.taskId,
@@ -268,6 +271,36 @@ DownloadTask createDirectDownloadTask({
     retries: task.retries,
     displayName: task.displayName,
     metaData: task.metaData,
+  );
+}
+
+/// Rebuild a failed task without requiring a broken multipart server feature.
+/// Identity, original network/notification policy and source headers survive.
+DownloadTask createRetryDownloadTask(
+  DownloadEntry entry, {
+  required String id,
+  bool supportsParallel = false,
+}) {
+  if (entry.task is! DownloadTask) {
+    throw UnsupportedError('This task is not downloadable.');
+  }
+  final original = entry.task is ParallelDownloadTask && !supportsParallel
+      ? DownloadTask.fromJson({
+          ...entry.task.toJson(),
+          'taskType': 'DownloadTask',
+        })
+      : entry.task as DownloadTask;
+  return original.copyWith(
+    taskId: id,
+    retriesRemaining: original.retries,
+    filename: downloadFilename(
+      title: entry.title,
+      identity: id,
+      url: entry.url,
+    ),
+    notificationConfig: downloadNotificationConfig(
+      entry.downloadNotifications ?? false,
+    ),
   );
 }
 
@@ -561,6 +594,10 @@ class DownloadService extends ChangeNotifier {
       source: source,
       preferences: prefs,
       episode: episode,
+      supportsParallel:
+          !_segmentedSource(source) &&
+          prefs.parallelDownloads > 1 &&
+          await files.supportsParallelDownload(source.url),
     );
     if (_segmentedSource(source)) {
       if (prefs.wifiOnlyDownloads && !_downloader.isWiFi) {
@@ -680,17 +717,9 @@ class DownloadService extends ChangeNotifier {
     } else {
       final id =
           '${entry.titleId}_${entry.episodeId ?? 0}_${DateTime.now().microsecondsSinceEpoch}';
-      final next = (entry.task as DownloadTask).copyWith(
-        taskId: id,
-        filename: downloadFilename(
-          title: entry.title,
-          identity: id,
-          url: entry.url,
-        ),
-        notificationConfig: downloadNotificationConfig(
-          entry.downloadNotifications ?? false,
-        ),
-      );
+      // A failed multipart attempt must not loop on the same server feature,
+      // even if HEAD incorrectly advertised ranges. Retry as one normal GET.
+      final next = createRetryDownloadTask(entry, id: id);
       await replaceFailedDownload(
         entry.task,
         next,
@@ -827,6 +856,68 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  Iterable<DownloadEntry> _episodeDownloads(TitleRecord title, int episodeId) =>
+      _entries.values.where(
+        (entry) =>
+            title.id > 0 &&
+            episodeId > 0 &&
+            entry.episodeId == episodeId &&
+            entry.restoredTitle.libraryKey == title.libraryKey &&
+            entry.isComplete &&
+            !_removing.contains(entry.id) &&
+            entry.visible &&
+            !_downloadSource(entry).isTrailer,
+      );
+
+  bool hasEpisodeDownload(TitleRecord title, int episodeId) =>
+      supported && _episodeDownloads(title, episodeId).isNotEmpty;
+
+  MediaSource _downloadSource(DownloadEntry entry) => MediaSource(
+    url: entry.url,
+    quality: entry.quality,
+    type: entry.sourceType,
+  );
+
+  /// Resolve by episode identity, not the current catalogue URL or quality.
+  Future<({MediaSource source, String path})?> playableEpisodeDownload(
+    TitleRecord title,
+    int episodeId, {
+    MediaSource? preferred,
+  }) async {
+    if (!supported || !ContentPolicy.allowsTitleJson(title.toJson())) {
+      return null;
+    }
+    try {
+      await initialize();
+    } catch (_) {
+      // An unavailable download library must not block ordinary streaming.
+    }
+    int rank(DownloadEntry entry) => entry.url == preferred?.url
+        ? 0
+        : entry.quality == preferred?.quality
+        ? 1
+        : 2;
+    final entries = _episodeDownloads(title, episodeId).toList()
+      ..sort((a, b) {
+        final order = rank(a).compareTo(rank(b));
+        return order != 0
+            ? order
+            : b.task.creationTime.compareTo(a.task.creationTime);
+      });
+    for (final entry in entries) {
+      try {
+        final path = await offlinePath(entry);
+        if (_entries[entry.id]?.isComplete == true &&
+            !_removing.contains(entry.id)) {
+          return (source: _downloadSource(entry), path: path);
+        }
+      } catch (_) {
+        // Missing/unreadable files or packages must not shadow another copy.
+      }
+    }
+    return null;
+  }
+
   Future<String> offlinePath(DownloadEntry entry) async {
     if (!entry.visible) {
       throw UnsupportedError('This legacy title is excluded from Reelbox.');
@@ -834,9 +925,23 @@ class DownloadService extends ChangeNotifier {
     if (!entry.isComplete) throw StateError('The download is not complete.');
     if (entry.isSegmented) {
       if (!await files.validatePackage(entry.id)) {
-        throw StateError(
-          'Offline package files are missing or damaged. Retry to repair.',
-        );
+        const error =
+            'Offline package files are missing or damaged. Retry to repair.';
+        // Indexing at startup does not read every resource. Surface damage
+        // when first used, so Downloads offers its existing repair action.
+        if (identical(_entries[entry.id], entry) &&
+            !_removing.contains(entry.id)) {
+          _entries[entry.id] = DownloadEntry.fromTask(
+            entry.task,
+            taskStatus: TaskStatus.failed,
+            path: entry.path,
+            receivedBytes: entry.receivedBytes,
+            progress: entry.progress,
+            error: error,
+          );
+          notifyListeners();
+        }
+        throw StateError(error);
       }
       return (await files.loadPackage(entry.id))['path'] as String;
     }

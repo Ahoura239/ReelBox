@@ -124,8 +124,18 @@ abstract base class BaseDownloader {
       >();
   Future<void> _lastDatabaseUpdate = Future.value();
 
-  /// Wait for all pending database updates to complete
-  Future<void> flushDatabaseUpdates() => _lastDatabaseUpdate;
+  /// Wait for every write queued since the previous flush, surfacing any
+  /// failure in that batch even when a subsequent write succeeds.
+  Future<void> flushDatabaseUpdates() async {
+    final pending = _lastDatabaseUpdate;
+    try {
+      await pending;
+    } finally {
+      if (identical(_lastDatabaseUpdate, pending)) {
+        _lastDatabaseUpdate = Future.value();
+      }
+    }
+  }
 
   BaseDownloader();
 
@@ -143,7 +153,17 @@ abstract base class BaseDownloader {
     };
     instance._storage = persistentStorage;
     instance.database = database;
-    unawaited(instance.initialize());
+    // The factory cannot await initialization. Own that future here and expose
+    // both success and the original error through ready, after subclass setup
+    // (not before the native background handler has been installed).
+    instance.ready.ignore();
+    unawaited(
+      instance.initialize().then(
+        (_) => instance._readyCompleter.complete(true),
+        onError: (Object error, StackTrace stack) =>
+            instance._readyCompleter.completeError(error, stack),
+      ),
+    );
     return instance;
   }
 
@@ -174,38 +194,36 @@ abstract base class BaseDownloader {
               data.$4,
               data.$5,
             );
-          } finally {
             data.$6.complete();
+          } catch (error, stack) {
+            // A failed durable write belongs to the caller's flush barrier,
+            // not the stream's unhandled-error zone. Keep the queue alive.
+            data.$6.completeError(error, stack);
           }
         })
         .listen((_) {});
-    _initConnectivity();
-    _readyCompleter.complete(true);
+    await _initConnectivity();
   }
 
-  void _initConnectivity() {
-    try {
-      _connectivitySubscription = _connectivity.onConnectivityChanged.listen((
-        results,
-      ) {
-        final connected = results.any((r) => r != ConnectivityResult.none);
-        final wifi = results.any(
-          (r) =>
-              r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
-        );
-        _onConnectivityChanged(connected, wifi);
-      });
-      _connectivity.checkConnectivity().then((results) {
-        final connected = results.any((r) => r != ConnectivityResult.none);
-        final wifi = results.any(
-          (r) =>
-              r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
-        );
-        _onConnectivityChanged(connected, wifi);
-      });
-    } catch (e) {
-      log.finer('Connectivity initialization error: $e');
-    }
+  Future<void> _initConnectivity() async {
+    // Initial connectivity is part of readiness, not a detached .then future.
+    // A platform error must reach the initialization owner with its stack.
+    final results = await _connectivity.checkConnectivity();
+    _onConnectivityChanged(
+      results.any((r) => r != ConnectivityResult.none),
+      results.any(
+        (r) => r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
+      ),
+    );
+    _connectivitySubscription = _connectivity.onConnectivityChanged.listen((
+      results,
+    ) {
+      final connected = results.any((r) => r != ConnectivityResult.none);
+      final wifi = results.any(
+        (r) => r == ConnectivityResult.wifi || r == ConnectivityResult.ethernet,
+      );
+      _onConnectivityChanged(connected, wifi);
+    });
   }
 
   void _onConnectivityChanged(bool connected, bool wifi) {
@@ -1207,7 +1225,13 @@ abstract base class BaseDownloader {
     TaskException? taskException,
   }) async {
     final completer = Completer<void>();
-    _lastDatabaseUpdate = completer.future;
+    _lastDatabaseUpdate = Future.wait<void>([
+      _lastDatabaseUpdate,
+      completer.future,
+    ]).then((_) {});
+    // Status callbacks are synchronous; a flush consumer can attach later.
+    // Mark the original future handled now, without replacing its error.
+    _lastDatabaseUpdate.ignore();
     _databaseUpdates.add((
       task,
       status,

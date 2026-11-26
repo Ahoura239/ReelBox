@@ -1,0 +1,20 @@
+LibVLC for Android 3.7.7
+Copyright VideoLAN and the LibVLC authors
+Published artifact: org.videolan.android:libvlc-all:3.7.7
+Android bindings are licensed under GNU LGPL version 2.1; the license text accompanies this notice. Native components retain their upstream licenses. ReelBox is distributed under GPL version 3.
+
+The LibVLC binary is unmodified and dynamically linked. ReelBox is an independent app, not VideoLAN VLC for Android or KMPlayer. No VideoLAN artwork or branding is included.
+
+ReelBox source and Gradle build files permit rebuilding this app and replacing the LibVLC dependency; no signing or installation restriction is imposed on modified builds. Use your own Android signing key for a rebuilt application.
+
+Pinned upstream source and build instructions:
+https://github.com/videolan/vlc-android/tree/libvlc-3.7.7
+Tag commit: 7a7c8f14be6759f9bb1b9a934fd086259473e20e
+This upstream build pins libvlcjni commit 0b8dc65efb203c86a0476bc337ddd99ecf1c0ef6:
+https://code.videolan.org/videolan/libvlcjni/-/tree/0b8dc65efb203c86a0476bc337ddd99ecf1c0ef6
+The upstream buildsystem/get-vlc.sh pins the native VLC source and the build tree contains contribution recipes and patches.
+Published Java sources:
+https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.7/libvlc-all-3.7.7-sources.jar
+
+ReelBox's source distribution includes the published Java sources and exact Maven POM under third_party/libvlc. Its dependency and native build instructions are documented in third_party/libvlc/README.md.
+This software is provided without warranty. Retain all license and copyright notices when redistributing.

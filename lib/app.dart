@@ -4,6 +4,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/api_service.dart';
 import 'state/app_state.dart';
 import 'ui/catalog.dart';
+import 'ui/app_update.dart';
 import 'ui/library.dart';
 
 class MyApp extends StatefulWidget {
@@ -15,6 +16,9 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   late final AppState state = widget.state ?? AppState(api: ApiService());
+  // Fixed palettes are independent of library mutations and preferences.
+  late final ThemeData _lightTheme = theme(Brightness.light);
+  late final ThemeData _darkTheme = theme(Brightness.dark);
   @override
   void dispose() {
     if (widget.state == null) state.dispose();
@@ -90,8 +94,8 @@ class _MyAppState extends State<MyApp> {
       builder: (_, _) => MaterialApp(
         title: 'Reelbox',
         debugShowCheckedModeBanner: false,
-        theme: theme(Brightness.light),
-        darkTheme: theme(Brightness.dark),
+        theme: _lightTheme,
+        darkTheme: _darkTheme,
         themeMode: switch (state.prefs.theme) {
           'light' => ThemeMode.light,
           'system' => ThemeMode.system,
@@ -100,9 +104,11 @@ class _MyAppState extends State<MyApp> {
         locale: Locale(state.locale),
         supportedLocales: const [Locale('en'), Locale('fa')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        home: state.prefs.introCompleted
-            ? const _AppShell()
-            : const FirstRunIntroPage(),
+        home: LaunchUpdatePrompt(
+          child: state.prefs.introCompleted
+              ? const _AppShell()
+              : const FirstRunIntroPage(),
+        ),
       ),
     ),
   );
@@ -125,42 +131,51 @@ class _AppShellState extends State<_AppShell> {
     _ => const MorePage(),
   };
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: IndexedStack(
-      index: selected,
-      children: [for (final p in pages) p ?? const SizedBox.shrink()],
-    ),
-    bottomNavigationBar: NavigationBar(
-      selectedIndex: selected,
-      onDestinationSelected: (index) => setState(() {
-        selected = index;
-        pages[index] ??= page(index);
-      }),
-      destinations: [
-        NavigationDestination(
-          icon: const Icon(Icons.explore_outlined),
-          selectedIcon: const Icon(Icons.explore),
-          label: tr(context, 'Discover', 'کشف'),
-        ),
-        NavigationDestination(
-          icon: const Icon(Icons.grid_view_outlined),
-          selectedIcon: const Icon(Icons.grid_view_rounded),
-          label: tr(context, 'Browse', 'مرور'),
-        ),
-        NavigationDestination(
-          icon: const Icon(Icons.search_rounded),
-          label: tr(context, 'Search', 'جستجو'),
-        ),
-        NavigationDestination(
-          icon: const Icon(Icons.video_library_outlined),
-          selectedIcon: const Icon(Icons.video_library_rounded),
-          label: tr(context, 'Library', 'کتابخانه'),
-        ),
-        NavigationDestination(
-          icon: const Icon(Icons.tune_rounded),
-          label: tr(context, 'More', 'بیشتر'),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final revision = AppScope.of(context).apiRevision;
+    return Scaffold(
+      body: IndexedStack(
+        index: selected,
+        children: [
+          for (var i = 0; i < pages.length; i++)
+            KeyedSubtree(
+              key: ValueKey(i < 3 ? 'catalog-$i-$revision' : 'local-$i'),
+              child: pages[i] ?? const SizedBox.shrink(),
+            ),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: selected,
+        onDestinationSelected: (index) => setState(() {
+          selected = index;
+          pages[index] ??= page(index);
+        }),
+        destinations: [
+          NavigationDestination(
+            icon: const Icon(Icons.explore_outlined),
+            selectedIcon: const Icon(Icons.explore),
+            label: tr(context, 'Discover', 'کشف'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.grid_view_outlined),
+            selectedIcon: const Icon(Icons.grid_view_rounded),
+            label: tr(context, 'Browse', 'مرور'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.search_rounded),
+            label: tr(context, 'Search', 'جستجو'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.video_library_outlined),
+            selectedIcon: const Icon(Icons.video_library_rounded),
+            label: tr(context, 'Library', 'کتابخانه'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.tune_rounded),
+            label: tr(context, 'More', 'بیشتر'),
+          ),
+        ],
+      ),
+    );
+  }
 }

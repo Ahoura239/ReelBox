@@ -81,7 +81,7 @@ void main() {
       expect(themes.nextPage, isNull);
       expect(api.calls.last['path'], endsWith('/api-user/filmahang/star.php'));
       expect((api.calls.last['query'] as Map)['action'], 'mazmon');
-      expect((api.calls.last['query'] as Map)['key'], ApiService.actorKey);
+      expect((api.calls.last['query'] as Map).containsKey('key'), isFalse);
       await service.directory(DiscoveryDirectory.franchises, page: 3);
       expect(api.calls.last['path'], endsWith('/api-user/newapi/like.php'));
       expect(api.calls.last['query'], {'action': 'colection', 'pageno': 3});
@@ -100,7 +100,7 @@ void main() {
     expect(api.posterIds, [11, 12]);
     expect(result.nextPage, 8);
     expect((api.calls.single['query'] as Map)['action'], 'share');
-    expect((api.calls.single['query'] as Map)['key'], ApiService.actorKey);
+    expect((api.calls.single['query'] as Map).containsKey('key'), isFalse);
   });
 
   test(

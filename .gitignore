@@ -53,17 +53,3 @@ app.*.map.json
 *.p12
 **/keystore.properties
 .tooling.lock
-*.pem
-*.key
-*.pfx
-**/local.properties
-**/key.properties
-.env
-.env.*
-*api-defines*.json
-**/api-defines*.json
-/website/downloads/
-
-# Intentionally retained verification evidence, not transient build logs
-!docs/verification-logs-0.2.0/*.log
-!docs/verification-publication/*.log

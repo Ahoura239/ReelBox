@@ -1,7 +1,7 @@
 name: reelbox
 description: An independent film and series client with a device-local library.
 publish_to: none
-version: 0.2.0+2
+version: 0.5.5+21
 
 environment:
   sdk: ^3.13.0
@@ -44,3 +44,6 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/licenses/LGPL-2.1.txt
+    - assets/licenses/LIBVLC-NOTICE.txt

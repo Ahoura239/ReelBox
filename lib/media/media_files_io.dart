@@ -8,6 +8,36 @@ import '../data/content_policy.dart';
 
 import 'dart:convert';
 
+/// The native multipart worker starts with HEAD, so only opt into it when
+/// that exact capability is advertised. A failed/unsupported probe is not a
+/// failed download: the caller schedules an ordinary streaming GET instead.
+Future<bool> supportsParallelDownload(String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !{'http', 'https'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      !ContentPolicy.allowsUrl(url)) {
+    return false;
+  }
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+  try {
+    final request = await client
+        .openUrl('HEAD', uri)
+        .timeout(const Duration(seconds: 4));
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final response = await request.close().timeout(const Duration(seconds: 4));
+    return response.statusCode == HttpStatus.ok &&
+        response.contentLength > 0 &&
+        (response.headers[HttpHeaders.acceptRangesHeader] ?? const <String>[])
+            .expand((value) => value.toLowerCase().split(','))
+            .any((value) => value.trim() == 'bytes');
+  } catch (_) {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<bool> exists(String path) async =>
     await File(path).exists() && await File(path).length() > 0;
 Future<int> size(String path) => File(path).length();
@@ -147,7 +177,11 @@ Future<List<Map<String, dynamic>>> recoverPackages() async {
       'Cannot recover while Android still owns an old resource job.',
     );
   }
-  return (await (await _engine()).recover()).map(_snapshot).toList();
+  // Startup indexes packages only. Playback/export verifies the selected file
+  // set, without re-hashing unrelated episodes on the Play path.
+  return (await (await _engine()).recover(verifyCompleted: false))
+      .map(_snapshot)
+      .toList();
 }
 
 Future<Map<String, dynamic>> preparePackage({

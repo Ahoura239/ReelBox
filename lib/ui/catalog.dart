@@ -9,11 +9,15 @@ import '../data/api_service.dart';
 import '../data/catalog_discovery.dart';
 import '../data/content_policy.dart';
 import '../data/models.dart';
+import '../data/home_banners.dart';
 import '../media/player_page.dart';
 import '../media/media_platform.dart';
+import '../media/download_button.dart';
 import '../media/download_service.dart';
 import '../state/app_state.dart';
+import 'collections.dart';
 import 'common.dart';
+import 'home_banners.dart';
 part 'catalog_extras.dart';
 
 void _push(BuildContext context, Widget page) =>
@@ -43,6 +47,71 @@ String _text(Map<String, dynamic> item, List<String> keys) {
 int _id(Map<String, dynamic> item, List<String> keys) =>
     int.tryParse(_text(item, keys)) ?? 0;
 
+/// Prepared once when a home request completes, never during widget rebuilds.
+/// Keep typed shelf items for both hero selection and the horizontal rails.
+class _HomeShelf {
+  const _HomeShelf({
+    required this.id,
+    required this.title,
+    required this.items,
+  });
+  final int id;
+  final String title;
+  final List<TitleRecord> items;
+}
+
+class _HomeSlide {
+  const _HomeSlide({required this.url, required this.image});
+  final String url, image;
+}
+
+class _HomeFeed {
+  const _HomeFeed({
+    required this.hero,
+    required this.shelves,
+    required this.slides,
+  });
+  final TitleRecord? hero;
+  final List<_HomeShelf> shelves;
+  final List<_HomeSlide> slides;
+
+  factory _HomeFeed.fromJson(Map<String, dynamic> data) {
+    final shelves = <_HomeShelf>[];
+    // Preserve top-level poster precedence without flattening all rail items
+    // into a second featured collection just to use its first element.
+    TitleRecord? hero = _titles(data['posters']).firstOrNull;
+    for (final row in _maps(data['genres'])) {
+      final title = _text(row, ['title']);
+      if (!ContentPolicy.allowsText(title)) continue;
+      final items = _titles(row['posters']);
+      if (items.isEmpty) continue;
+      hero ??= items.first;
+      shelves.add(
+        _HomeShelf(
+          id: _id(row, ['id']),
+          title: title,
+          items: List.unmodifiable(items),
+        ),
+      );
+    }
+    final slides = <_HomeSlide>[];
+    for (final row in _maps(data['slides'])) {
+      final url = _text(row, ['url']);
+      final image = _text(row, ['image']);
+      if (ContentPolicy.allowsText(_text(row, ['title', 'name'])) &&
+          ContentPolicy.allowsUrl(url) &&
+          ContentPolicy.allowsUrl(image)) {
+        slides.add(_HomeSlide(url: url, image: image));
+      }
+    }
+    return _HomeFeed(
+      hero: hero,
+      shelves: List.unmodifiable(shelves),
+      slides: List.unmodifiable(slides),
+    );
+  }
+}
+
 class DiscoverPage extends StatefulWidget {
   const DiscoverPage({super.key});
   @override
@@ -50,15 +119,25 @@ class DiscoverPage extends StatefulWidget {
 }
 
 class _DiscoverPageState extends State<DiscoverPage> {
-  Future<Map<String, dynamic>>? _home;
+  Future<_HomeFeed>? _home;
+  Future<List<HomeBanner>>? _banners;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _home ??= AppScope.read(context).api.home();
+    _home ??= _loadHome();
+    _banners ??= HomeBannerService(AppScope.read(context).api).load();
+  }
+
+  Future<_HomeFeed> _loadHome() {
+    final request = AppScope.read(context).api.home().then(_HomeFeed.fromJson);
+    // A retry can fail before the next frame attaches its future listener.
+    request.ignore();
+    return request;
   }
 
   void _retry() => setState(() {
-    _home = AppScope.read(context).api.home();
+    _home = _loadHome();
+    _banners = HomeBannerService(AppScope.read(context).api).load();
   });
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -70,205 +149,207 @@ class _DiscoverPageState extends State<DiscoverPage> {
             await _home;
           } catch (_) {}
         },
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'REELBOX',
-                          style: TextStyle(
-                            letterSpacing: 4,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          tr(
-                            context,
-                            'Find your next story.',
-                            'داستان بعدی‌ات را پیدا کن.',
-                          ),
-                          style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.w800),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () =>
-                        _push(context, const DiscoveryDirectoryPage()),
-                    tooltip: tr(context, 'Explore more', 'کشف بیشتر'),
-                    icon: const Icon(Icons.explore_outlined),
-                  ),
-                  IconButton(
-                    onPressed: () => _push(context, const SearchPage()),
-                    tooltip: tr(context, 'Search', 'جستجو'),
-                    icon: const Icon(Icons.search_rounded),
-                  ),
-                ],
-              ),
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              child: Row(
-                spacing: 8,
-                children: [
-                  _shortcut(
-                    context,
-                    'Movies',
-                    'فیلم‌ها',
-                    Icons.movie_outlined,
-                    const BrowsePage(),
-                  ),
-                  _shortcut(
-                    context,
-                    'Series',
-                    'سریال‌ها',
-                    Icons.video_library_outlined,
-                    const BrowsePage(initialKind: 'serie'),
-                  ),
-                  _shortcut(
-                    context,
-                    'Anime & animation',
-                    'انیمه و انیمیشن',
-                    Icons.auto_awesome_outlined,
-                    const BrowsePage(initialKind: 'mixed', initialGenre: 3),
-                  ),
-                  _shortcut(
-                    context,
-                    'Actors',
-                    'بازیگران',
-                    Icons.people_outline,
-                    const ActorsPage(),
-                  ),
-                  _shortcut(
-                    context,
-                    'Countries',
-                    'کشورها',
-                    Icons.public,
-                    const CountriesPage(),
-                  ),
-                ],
-              ),
-            ),
-            AsyncResult<Map<String, dynamic>>(
-              future: _home!,
-              onRetry: _retry,
-              builder: (data) {
-                final rails = _maps(data['genres'])
-                    .where(
-                      (row) => ContentPolicy.allowsText(_text(row, ['title'])),
-                    )
-                    .toList();
-                final featured = [
-                  ..._titles(data['posters']),
-                  ...rails.expand((g) => _titles(g['posters'])),
-                ];
-                final slides = _maps(data['slides'])
-                    .where(
-                      (slide) =>
-                          ContentPolicy.allowsText(
-                            _text(slide, ['title', 'name']),
-                          ) &&
-                          ContentPolicy.allowsUrl(_text(slide, ['url'])) &&
-                          ContentPolicy.allowsUrl(_text(slide, ['image'])),
-                    )
-                    .toList();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (featured.isNotEmpty) _CinemaHero(title: featured.first),
-                    if (slides.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                        child: SizedBox(
-                          height: 100,
-                          child: PageView(
-                            children: [
-                              for (final slide in slides)
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: InkWell(
-                                    onTap: () => _openWeb(
-                                      context,
-                                      _text(slide, ['url']),
-                                    ),
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        MediaArtwork(
-                                          url: _text(slide, ['image']),
-                                        ),
-                                        const PositionedDirectional(
-                                          end: 10,
-                                          bottom: 10,
-                                          child: Icon(
-                                            Icons.open_in_new_rounded,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    for (final rail in rails)
-                      if (_titles(rail['posters']).isNotEmpty)
-                        PosterRail(
-                          title: _text(rail, ['title']),
-                          items: _titles(rail['posters']),
-                          onMore: _id(rail, ['id']) > 0
-                              ? () => _push(
-                                  context,
-                                  BrowsePage(
-                                    initialKind: 'mixed',
-                                    initialGenre: _id(rail, ['id']),
-                                    heading: _text(rail, ['title']),
-                                  ),
-                                )
-                              : null,
-                        ),
-                    if (featured.isEmpty)
-                      EmptyView(
-                        title: tr(
-                          context,
-                          'No discoveries yet',
-                          'هنوز محتوایی وجود ندارد',
-                        ),
-                        onRetry: _retry,
-                      ),
-                  ],
-                );
-              },
-            ),
-            const _DiscoveryHomeShelves(),
-            const _ContinueWatchingShelf(),
-            for (final genre in AppScope.of(
-              context,
-            ).prefs.preferredGenres.take(3))
-              _RecommendationRail(
-                key: ValueKey('preference:$genre'),
-                genre: genre,
-              ),
-            const SizedBox(height: 18),
-          ],
+        child: FutureBuilder<_HomeFeed>(
+          future: _home!,
+          builder: (context, snapshot) {
+            final children = _children(snapshot);
+            // Shelves are direct children of the owning viewport. An eager
+            // Column here builds/layouts every horizontal rail, even offscreen.
+            return ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
+              itemCount: children.length,
+              itemBuilder: (context, index) => children[index](context),
+            );
+          },
         ),
       ),
     ),
   );
+
+  List<WidgetBuilder> _children(AsyncSnapshot<_HomeFeed> snapshot) {
+    final data = snapshot.data;
+    return [
+      (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(22, 18, 12, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'REELBOX',
+                    style: TextStyle(
+                      letterSpacing: 4,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    tr(
+                      context,
+                      'Find your next story.',
+                      'داستان بعدی‌ات را پیدا کن.',
+                    ),
+                    style: Theme.of(context).textTheme.headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: () => _push(context, const DiscoveryDirectoryPage()),
+              tooltip: tr(context, 'Explore more', 'کشف بیشتر'),
+              icon: const Icon(Icons.explore_outlined),
+            ),
+            IconButton(
+              onPressed: () => _push(context, const SearchPage()),
+              tooltip: tr(context, 'Search', 'جستجو'),
+              icon: const Icon(Icons.search_rounded),
+            ),
+          ],
+        ),
+      ),
+      (_) => HomeBanners(future: _banners!),
+      (context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Row(
+          spacing: 8,
+          children: [
+            _shortcut(
+              context,
+              'Movies',
+              'فیلم‌ها',
+              Icons.movie_outlined,
+              const BrowsePage(),
+            ),
+            _shortcut(
+              context,
+              'Series',
+              'سریال‌ها',
+              Icons.video_library_outlined,
+              const BrowsePage(initialKind: 'serie'),
+            ),
+            _shortcut(
+              context,
+              'Anime & animation',
+              'انیمه و انیمیشن',
+              Icons.auto_awesome_outlined,
+              const BrowsePage(initialKind: 'mixed', initialGenre: 3),
+            ),
+            _shortcut(
+              context,
+              'Actors',
+              'بازیگران',
+              Icons.people_outline,
+              const ActorsPage(),
+            ),
+            _shortcut(
+              context,
+              'Countries',
+              'کشورها',
+              Icons.public,
+              const CountriesPage(),
+            ),
+          ],
+        ),
+      ),
+      // Keep banners and shortcuts independent of home loading/failure.
+      if (snapshot.connectionState != ConnectionState.done)
+        (_) => const Center(
+          child: Padding(
+            padding: EdgeInsets.all(48),
+            child: CircularProgressIndicator(),
+          ),
+        )
+      else if (snapshot.hasError)
+        (context) => EmptyView(
+          title: tr(
+            context,
+            'Could not load this page',
+            'بارگذاری صفحه ممکن نشد',
+          ),
+          message: snapshot.error.toString(),
+          icon: Icons.wifi_off_rounded,
+          onRetry: _retry,
+        )
+      else if (data == null)
+        (context) => EmptyView(
+          title: tr(context, 'Nothing here yet', 'هنوز محتوایی وجود ندارد'),
+        )
+      else ...[
+        if (data.hero != null) (context) => _CinemaHero(title: data.hero!),
+        if (data.slides.isNotEmpty)
+          (context) => Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+            child: SizedBox(
+              height: 100,
+              child: PageView(
+                children: [
+                  for (final slide in data.slides)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        onTap: () => _openWeb(context, slide.url),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            MediaArtwork(url: slide.image),
+                            const PositionedDirectional(
+                              end: 10,
+                              bottom: 10,
+                              child: Icon(
+                                Icons.open_in_new_rounded,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        for (var index = 0; index < data.shelves.length; index++)
+          (context) => _shelf(data.shelves[index], index),
+        if (data.hero == null)
+          (context) => EmptyView(
+            title: tr(context, 'No discoveries yet', 'هنوز محتوایی وجود ندارد'),
+            onRetry: _retry,
+          ),
+      ],
+      (_) => const _DiscoveryHomeShelves(),
+      (_) => const _ContinueWatchingShelf(),
+      for (final genre in AppScope.of(context).prefs.preferredGenres.take(3))
+        (context) => _RecommendationRail(
+          key: ValueKey('preference:$genre'),
+          genre: genre,
+        ),
+      (_) => const SizedBox(height: 18),
+    ];
+  }
+
+  Widget _shelf(_HomeShelf rail, int index) => PosterRail(
+    // Preserve each horizontal scroll offset when a vertical shelf is recycled.
+    key: PageStorageKey('home-shelf:$index:${rail.id}'),
+    title: rail.title,
+    items: rail.items,
+    onMore: rail.id > 0
+        ? () => _push(
+            context,
+            BrowsePage(
+              initialKind: 'mixed',
+              initialGenre: rail.id,
+              heading: rail.title,
+            ),
+          )
+        : null,
+  );
+
   Widget _shortcut(
     BuildContext context,
     String en,
@@ -536,10 +617,11 @@ class _PagedTitlesState extends State<_PagedTitles> {
     final compact = AppScope.of(context).prefs.compactCatalog;
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: ListView(
+      child: CustomScrollView(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        children: [
+        slivers: [
+          SliverToBoxAdapter(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (widget.headerBuilder != null) widget.headerBuilder!(),
           if (widget.header != null) widget.header!,
           Padding(
@@ -579,7 +661,9 @@ class _PagedTitlesState extends State<_PagedTitles> {
               ],
             ),
           ),
-          if (_items.isNotEmpty) PosterGrid(items: _items),
+          ])),
+          if (_items.isNotEmpty) PosterGrid(items: _items, sliver: true),
+          SliverToBoxAdapter(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (_busy)
             const Padding(
               padding: EdgeInsets.all(32),
@@ -634,6 +718,7 @@ class _PagedTitlesState extends State<_PagedTitles> {
               ),
             ),
           const SizedBox(height: 16),
+          ])),
         ],
       ),
     );
@@ -661,6 +746,7 @@ class _BrowsePageState extends State<BrowsePage> {
   late int _genre, _country;
   String _order = 'created';
   Future<List<List<Tag>>>? _filters;
+  int _apiRevision = -1;
   @override
   void initState() {
     super.initState();
@@ -675,7 +761,12 @@ class _BrowsePageState extends State<BrowsePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _filters ??= _loadFilters();
+    final state = AppScope.of(context);
+    if (_apiRevision != state.apiRevision) {
+      _apiRevision = state.apiRevision;
+      if (state.usesIranCatalogue && _order == 'views') _order = 'created';
+      _filters = _loadFilters();
+    }
   }
 
   Future<List<List<Tag>>> _loadFilters() async {
@@ -782,7 +873,8 @@ class _BrowsePageState extends State<BrowsePage> {
                       for (final option in [
                         ('created', 'Recently added', 'تازه اضافه‌شده'),
                         ('rating', 'Audience rating', 'امتیاز کاربران'),
-                        ('views', 'Most viewed', 'پربازدیدترین'),
+                        if (!AppScope.of(context).usesIranCatalogue)
+                          ('views', 'Most viewed', 'پربازدیدترین'),
                         ('imdb', 'IMDb rating', 'امتیاز IMDb'),
                         ('year', 'Release year', 'سال انتشار'),
                         ('title', 'Title', 'عنوان'),
@@ -814,7 +906,7 @@ class _BrowsePageState extends State<BrowsePage> {
         ),
         Expanded(
           child: _PagedTitles(
-            key: ValueKey('$_kind:$_genre:$_country:$_order'),
+            key: ValueKey('$_apiRevision:$_kind:$_genre:$_country:$_order'),
             load: _load,
             firstPage: 0,
           ),
@@ -1554,6 +1646,13 @@ class _TitleBody extends StatelessWidget {
             spacing: 10,
             runSpacing: 8,
             children: [
+              if (!title.isSeries &&
+                  state.isEpisodeWatched(title.id, null, kind: title.type))
+                Chip(
+                  key: const Key('movie-watched-status'),
+                  avatar: const Icon(Icons.check_circle_outline, size: 18),
+                  label: Text(tr(context, 'Watched', 'تماشاشده')),
+                ),
               FilledButton.tonalIcon(
                 onPressed: () => _save(context, title),
                 icon: Icon(
@@ -1571,6 +1670,14 @@ class _TitleBody extends StatelessWidget {
                         ),
                 ),
               ),
+              if (state.canCollect(title))
+                OutlinedButton.icon(
+                  onPressed: () => editTitleCollections(context, title),
+                  icon: const Icon(Icons.collections_bookmark_outlined),
+                  label: Text(
+                    tr(context, 'Add to collection', 'افزودن به مجموعه'),
+                  ),
+                ),
               OutlinedButton.icon(
                 onPressed: () => _shareTitle(context, title),
                 icon: const Icon(Icons.share_outlined),
@@ -1650,26 +1757,7 @@ class _TitleBody extends StatelessWidget {
               children: [for (final item in items) _SubtitleTile(item: item)],
             ),
           ),
-        _RemotePanel<Map<String, dynamic>>(
-          title: tr(context, 'Comments', 'نظرات'),
-          load: () => api.comments(title.id),
-          builder: (comments) => Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  tr(
-                    context,
-                    'Public comments · read only',
-                    'نظرات عمومی · فقط خواندنی',
-                  ),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-              for (final comment in comments) _CommentTile(comment: comment),
-            ],
-          ),
-        ),
+
         if (related.isNotEmpty)
           PosterRail(
             title: tr(context, 'Related titles', 'عنوان‌های مرتبط'),
@@ -1717,6 +1805,7 @@ class _SynopsisState extends State<_Synopsis> {
       const SizedBox(height: 10),
       SelectableText(
         widget.text,
+        scrollPhysics: const NeverScrollableScrollPhysics(),
         maxLines: _expanded ? null : 6,
         style: TextStyle(
           height: 1.7,
@@ -1871,7 +1960,36 @@ class _SourceList extends StatelessWidget {
               !(AppScope.of(context).prefs.hideTrailers && s.isTrailer),
         )
         .toList();
-    if (visible.isEmpty) {
+    final hasOnlineSource = visible.any(
+      (s) => !s.isTrailer && s.url.isNotEmpty,
+    );
+    final currentEpisode = episode;
+    if (!hasOnlineSource &&
+        currentEpisode != null &&
+        DownloadService.instance.supported) {
+      return ListenableBuilder(
+        listenable: DownloadService.instance,
+        builder: (context, _) => _buildSources(
+          context,
+          visible,
+          hasOnlineSource,
+          hasOfflineEpisode: DownloadService.instance.hasEpisodeDownload(
+            title,
+            currentEpisode.id,
+          ),
+        ),
+      );
+    }
+    return _buildSources(context, visible, hasOnlineSource);
+  }
+
+  Widget _buildSources(
+    BuildContext context,
+    List<MediaSource> visible,
+    bool hasOnlineSource, {
+    bool hasOfflineEpisode = false,
+  }) {
+    if (visible.isEmpty && !hasOfflineEpisode) {
       return EmptyView(
         title: tr(
           context,
@@ -1887,16 +2005,46 @@ class _SourceList extends StatelessWidget {
     }
     return Column(
       children: [
-        if (visible.any((s) => !s.isTrailer && s.url.isNotEmpty))
+        if (hasOnlineSource || hasOfflineEpisode)
           Padding(
             padding: const EdgeInsets.all(16),
             child: FilledButton.icon(
               key: const ValueKey('play-preferred'),
               icon: const Icon(Icons.play_arrow_rounded),
               label: Text(
-                tr(context, 'Play preferred source', 'پخش منبع ترجیحی'),
+                hasOnlineSource
+                    ? tr(context, 'Play preferred source', 'پخش منبع ترجیحی')
+                    : tr(context, 'Play offline', 'پخش آفلاین'),
               ),
               onPressed: () async {
+                final currentEpisode = episode;
+                if (currentEpisode != null &&
+                    DownloadService.instance.supported) {
+                  if (await _playDownloadedEpisode(
+                    context,
+                    title,
+                    currentEpisode,
+                    playlist,
+                    visible,
+                  )) {
+                    return;
+                  }
+                  if (!context.mounted ||
+                      ModalRoute.of(context)?.isCurrent == false) {
+                    return;
+                  }
+                }
+                if (!hasOnlineSource) {
+                  toast(
+                    context,
+                    tr(
+                      context,
+                      'The download is missing or damaged.',
+                      'فایل دانلودشده موجود نیست یا آسیب دیده است.',
+                    ),
+                  );
+                  return;
+                }
                 final quality = AppScope.read(context).prefs.defaultQuality;
                 final playable = visible
                     .where((s) => !s.isTrailer && s.url.isNotEmpty)
@@ -1946,6 +2094,7 @@ class _SourceList extends StatelessWidget {
                   episode: episode,
                   playlist: playlist,
                   alternatives: visible,
+                  checkDownload: false,
                 );
               },
             ),
@@ -2001,13 +2150,10 @@ class _SourceList extends StatelessWidget {
                           tooltip: tr(context, 'Play', 'پخش'),
                           icon: const Icon(Icons.play_arrow_rounded),
                         ),
-                        IconButton(
-                          onPressed: source.url.isEmpty
-                              ? null
-                              : () =>
-                                    _download(context, title, source, episode),
-                          tooltip: tr(context, 'Download', 'دانلود'),
-                          icon: const Icon(Icons.download_outlined),
+                        DownloadButton(
+                          title: title,
+                          source: source,
+                          episode: episode,
                         ),
                         IconButton(
                           onPressed: source.url.isEmpty
@@ -2027,14 +2173,20 @@ class _SourceList extends StatelessWidget {
                           tooltip: tr(context, 'Share source', 'اشتراک منبع'),
                           icon: const Icon(Icons.share_outlined),
                         ),
-                        IconButton(
+                        TextButton.icon(
                           onPressed: source.url.isEmpty
                               ? null
-                              : () => _openWeb(context, source.url),
-                          tooltip: tr(
-                            context,
-                            'Open externally',
-                            'باز کردن بیرونی',
+                              : () => _play(
+                                  context,
+                                  title,
+                                  source,
+                                  episode: episode,
+                                  playlist: playlist,
+                                  alternatives: visible,
+                                  external: true,
+                                ),
+                          label: Text(
+                            tr(context, 'External player', 'پخش‌کننده خارجی'),
                           ),
                           icon: const Icon(Icons.open_in_new_rounded),
                         ),
@@ -2050,6 +2202,39 @@ class _SourceList extends StatelessWidget {
   }
 }
 
+Future<bool> _playDownloadedEpisode(
+  BuildContext context,
+  TitleRecord title,
+  EpisodeRecord episode,
+  List<EpisodeRecord> playlist,
+  List<MediaSource> alternatives, {
+  MediaSource? preferred,
+}) async {
+  final download = await DownloadService.instance.playableEpisodeDownload(
+    title,
+    episode.id,
+    preferred: preferred,
+  );
+  if (download == null ||
+      !context.mounted ||
+      ModalRoute.of(context)?.isCurrent == false) {
+    return false;
+  }
+  _push(
+    context,
+    PlayerPage(
+      title: title,
+      source: download.source,
+      localFile: download.path,
+      episode: episode,
+      playlist: playlist,
+      alternatives: alternatives,
+      preferEpisodeDownloads: true,
+    ),
+  );
+  return true;
+}
+
 Future<void> _play(
   BuildContext context,
   TitleRecord title,
@@ -2057,6 +2242,8 @@ Future<void> _play(
   EpisodeRecord? episode,
   List<EpisodeRecord> playlist = const [],
   List<MediaSource> alternatives = const [],
+  bool external = false,
+  bool checkDownload = true,
 }) async {
   if (!ContentPolicy.allowsTitleJson(title.toJson()) ||
       !ContentPolicy.allowsUrl(source.url)) {
@@ -2065,6 +2252,23 @@ Future<void> _play(
       tr(context, 'This source is unavailable.', 'این منبع در دسترس نیست.'),
     );
     return;
+  }
+  if (checkDownload &&
+      !external &&
+      !source.isTrailer &&
+      episode != null &&
+      DownloadService.instance.supported) {
+    if (await _playDownloadedEpisode(
+      context,
+      title,
+      episode,
+      playlist,
+      alternatives,
+      preferred: source,
+    )) {
+      return;
+    }
+    if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
   }
   final type = source.type.toLowerCase();
   final uri = Uri.tryParse(source.url);
@@ -2111,7 +2315,7 @@ Future<void> _play(
     );
     return;
   }
-  if (AppScope.read(context).prefs.externalPlayer) {
+  if (external || AppScope.read(context).prefs.externalPlayer) {
     try {
       if (MediaPlatform.supported) {
         final state = AppScope.read(context);
@@ -2157,55 +2361,9 @@ Future<void> _play(
       episode: episode,
       playlist: playlist,
       alternatives: alternatives,
+      preferEpisodeDownloads: episode != null && !source.isTrailer,
     ),
   );
-}
-
-Future<void> _download(
-  BuildContext context,
-  TitleRecord title,
-  MediaSource source,
-  EpisodeRecord? episode,
-) async {
-  if (!ContentPolicy.allowsTitleJson(title.toJson()) ||
-      !ContentPolicy.allowsUrl(source.url)) {
-    return;
-  }
-  if (RegExp('youtube|embed', caseSensitive: false).hasMatch(source.type)) {
-    toast(
-      context,
-      tr(
-        context,
-        'Embedded sources cannot be downloaded. Open the source externally.',
-        'منابع جاسازی‌شده قابل دانلود نیستند. منبع را بیرونی باز کنید.',
-      ),
-    );
-    return;
-  }
-  try {
-    await DownloadService.instance.enqueue(
-      title: title,
-      source: source,
-      episode: episode,
-    );
-    if (context.mounted) {
-      toast(
-        context,
-        tr(context, 'Download added to queue', 'دانلود به صف اضافه شد'),
-      );
-    }
-  } catch (_) {
-    if (context.mounted) {
-      toast(
-        context,
-        tr(
-          context,
-          'Could not queue this download. Choose a direct video file and check download settings.',
-          'افزودن دانلود ممکن نشد. فایل ویدیویی مستقیم انتخاب کنید و تنظیمات دانلود را بررسی کنید.',
-        ),
-      );
-    }
-  }
 }
 
 Future<void> _copy(BuildContext context, String text) async {
@@ -2340,76 +2498,6 @@ class _SubtitleTile extends StatelessWidget {
       ),
     );
   }
-}
-
-String _commentBody(Map<String, dynamic> item) {
-  final content = _text(item, ['content', 'comment', 'text', 'pasokh']);
-  if (content.isEmpty) return '';
-  try {
-    return utf8.decode(base64.decode(content.replaceAll(RegExp(r'\s'), '')));
-  } catch (_) {
-    return content;
-  }
-}
-
-class _CommentTile extends StatelessWidget {
-  const _CommentTile({required this.comment});
-  final Map<String, dynamic> comment;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-    child: Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.person_outline, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _text(comment, ['user', 'name', 'username']),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Text(
-                  _text(comment, ['created', 'date']),
-                  style: Theme.of(context).textTheme.labelSmall,
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            SelectableText(_commentBody(comment)),
-            if (_id(comment, ['id']) > 0)
-              _RemotePanel<Map<String, dynamic>>(
-                title: tr(context, 'Replies', 'پاسخ‌ها'),
-                load: () async => _maps(
-                  await AppScope.read(context).api.get(
-                    '${AppScope.read(context).api.hostRoot}/api-user/filmahang/star.php',
-                    query: {
-                      'key': ApiService.actorKey,
-                      'action': 'pasokh',
-                      'cid': _id(comment, ['id']),
-                    },
-                  ),
-                ),
-                builder: (items) => Column(
-                  children: [
-                    for (final reply in items)
-                      ListTile(
-                        title: Text(_text(reply, ['user', 'name', 'username'])),
-                        subtitle: Text(_commentBody(reply)),
-                      ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 class _RecommendationRail extends StatefulWidget {

@@ -12,6 +12,8 @@ import '../state/app_state.dart';
 import 'media_helpers.dart';
 import 'media_platform.dart';
 import 'cast_media_share.dart';
+import 'native_player.dart';
+import 'native_playback_page.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -22,6 +24,7 @@ class PlayerPage extends StatefulWidget {
     this.playlist = const [],
     this.alternatives = const [],
     this.localFile,
+    this.preferEpisodeDownloads = false,
     this.playerFactory,
     this.videoControllerFactory,
     this.videoSurfaceBuilder,
@@ -33,6 +36,7 @@ class PlayerPage extends StatefulWidget {
   final List<EpisodeRecord> playlist;
   final List<MediaSource> alternatives;
   final String? localFile;
+  final bool preferEpisodeDownloads;
 
   /// Injectable engine boundaries for deterministic control/lifecycle tests.
   @visibleForTesting
@@ -49,7 +53,26 @@ class PlayerPage extends StatefulWidget {
   })?
   castShareFactory;
   @override
-  State<PlayerPage> createState() => _PlayerPageState();
+  State<PlayerPage> createState() =>
+      // Choose one engine for the route lifetime; injected engines retain the
+      // existing desktop/test lifecycle without initializing Android LibVLC.
+      // ignore: no_logic_in_create_state
+      NativePlayerBridge.supported && playerFactory == null
+      ? _AndroidPlayerPageState()
+      : _PlayerPageState();
+}
+
+class _AndroidPlayerPageState extends State<PlayerPage> {
+  @override
+  Widget build(BuildContext context) => NativePlaybackPage(
+    title: widget.title,
+    source: widget.source,
+    episode: widget.episode,
+    playlist: widget.playlist,
+    alternatives: widget.alternatives,
+    localFile: widget.localFile,
+    preferEpisodeDownloads: widget.preferEpisodeDownloads,
+  );
 }
 
 class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
@@ -61,6 +84,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Timer? _saveTimer, _hideTimer;
   final _checkpoint = PlaybackCheckpoint();
+  int _mediaGeneration = 0;
+  int? _openingGeneration;
+  int? _completedGeneration;
+  int _pendingSeeks = 0;
   final _systemControls = PlayerSystemControls();
   Duration get _position =>
       _native?.casting == true ? _native!.position : _checkpoint.position;
@@ -300,68 +327,84 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (widget.localFile == null && !isRemoteMedia(source.url)) {
       throw StateError('Invalid source');
     }
-    _subtitleSelectionRevision++;
-    final revocation = _invalidateCastMedia();
-    await _lifecycle.open(
-      save: () async {
-        await revocation;
-        await _save();
-      },
-      dispatch: (current) async {
-        final episodeChanged = _episode?.id != episode?.id;
-        _source = source;
-        _episode = episode;
-        _subtitleUrl = null;
-        _subtitleText = null;
-        _selectedSubtitleTrack = SubtitleTrack.auto();
-        if (episodeChanged) _loadedSubtitleTracks.clear();
-        _error = null;
-        _busy = true;
-        _checkpoint.beginOpen();
-        _refresh();
-        final saved = _app!.history
-            .where(
-              (e) =>
-                  e.title.libraryKey == widget.title.libraryKey &&
-                  e.episodeId == episode?.id,
-            )
-            .firstOrNull;
-        final start =
-            position ??
-            (_app!.prefs.resumePlayback && saved != null
-                ? resumePosition(
-                    position: Duration(
-                      milliseconds: (saved.positionSeconds * 1000).round(),
-                    ),
-                    duration: Duration(
-                      milliseconds: (saved.durationSeconds * 1000).round(),
-                    ),
-                    rewindSeconds: _app!.prefs.resumeRewindSeconds,
-                  )
-                : Duration.zero);
-        if (!current()) return;
-        await dispatchMediaOpen(
-          open: _player!.open,
-          uri: widget.localFile ?? source.url,
-          start: start,
-          autoplay: !_casting && _app!.prefs.autoplay,
-        );
-        if (!mounted || !current()) return;
-        _checkpoint.didOpen();
-        await _applyOptions(current: current);
-        if (!current()) return;
-        if (_casting) {
-          _native!.position = start;
-          await _native!.loadCast();
-        }
-        if (!current()) return;
-        await _applyDelays(current: current);
-        if (!current()) return;
-        _busy = false;
-        _refresh();
-        _scheduleHide();
-      },
-    );
+    // Old decoder events still arrive during revocation/save, before dispatch.
+    final generation = ++_mediaGeneration;
+    _openingGeneration = generation;
+    try {
+      _subtitleSelectionRevision++;
+      final revocation = _invalidateCastMedia();
+      await _lifecycle.open(
+        save: () async {
+          await revocation;
+          if (!mounted || !_lifecycle.ownsSystem || generation != _mediaGeneration) {
+            return;
+          }
+          await _save();
+        },
+        dispatch: (lifecycleCurrent) async {
+          bool current() =>
+              lifecycleCurrent() &&
+              _lifecycle.ownsSystem &&
+              generation == _mediaGeneration;
+          if (!current()) return;
+          final episodeChanged = _episode?.id != episode?.id;
+          _source = source;
+          _episode = episode;
+          _subtitleUrl = null;
+          _subtitleText = null;
+          _selectedSubtitleTrack = SubtitleTrack.auto();
+          if (episodeChanged) _loadedSubtitleTracks.clear();
+          _error = null;
+          _busy = true;
+          _checkpoint.beginOpen();
+          _refresh();
+          final saved = _app!.history
+              .where(
+                (e) =>
+                    e.title.libraryKey == widget.title.libraryKey &&
+                    e.episodeId == episode?.id,
+              )
+              .firstOrNull;
+          final start =
+              position ??
+              (_app!.prefs.resumePlayback && saved != null
+                  ? resumePosition(
+                      position: Duration(
+                        milliseconds: (saved.positionSeconds * 1000).round(),
+                      ),
+                      duration: Duration(
+                        milliseconds: (saved.durationSeconds * 1000).round(),
+                      ),
+                      rewindSeconds: _app!.prefs.resumeRewindSeconds,
+                    )
+                  : Duration.zero);
+          if (!current()) return;
+          await dispatchMediaOpen(
+            open: _player!.open,
+            uri: widget.localFile ?? source.url,
+            start: start,
+            autoplay: !_casting && _app!.prefs.autoplay,
+          );
+          if (!mounted || !current()) return;
+          _checkpoint.didOpen();
+          await _applyOptions(current: current);
+          if (!current()) return;
+          if (_casting) {
+            _native!.position = start;
+            await _native!.loadCast();
+          }
+          if (!current()) return;
+          await _applyDelays(current: current);
+          if (!current()) return;
+          _busy = false;
+          _refresh();
+          _scheduleHide();
+        },
+      );
+    } finally {
+      // An older open must not release a newer transition's completion gate.
+      if (_openingGeneration == generation) _openingGeneration = null;
+    }
   }
 
   Future<void> _applyDelays({bool Function()? current}) async {
@@ -374,7 +417,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool completed = false}) async {
     if (_player == null ||
         _source.isTrailer ||
         _app == null ||
@@ -388,6 +431,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       sourceUrl: _source.url,
       positionSeconds: _position.inMilliseconds / 1000,
       durationSeconds: _duration.inMilliseconds / 1000,
+      completed: completed,
     );
   }
 
@@ -981,7 +1025,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       case 'pause':
         await _player!.pause();
       case 'seek':
-        if (position != null) await _player!.seek(position);
+        if (position != null) {
+          _pendingSeeks++;
+          try {
+            await _player!.seek(position);
+          } finally {
+            _pendingSeeks--;
+          }
+        }
       case 'stop':
         await _player!.pause();
         await _player!.seek(Duration.zero);
@@ -1132,8 +1183,43 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _completed() async {
-    await _save();
-    if (!mounted || !_lifecycle.ownsSystem) return;
+    final generation = _mediaGeneration;
+    final source = _source;
+    final episode = _episode;
+    if (!mounted ||
+        !_lifecycle.ownsSystem ||
+        _openingGeneration != null ||
+        _completedGeneration == generation) {
+      return;
+    }
+    // Preserve measured time: completed events alone, early EOF, unknown lengths
+    // and overrun checkpoints must not mark watched or change episode identity.
+    final position = _checkpoint.position.inMilliseconds;
+    final duration = _checkpoint.duration.inMilliseconds;
+    final confirmed =
+        _checkpoint.canPersist &&
+        _pendingSeeks == 0 &&
+        !_source.isTrailer &&
+        duration > 0 &&
+        position <= duration &&
+        duration - position <= (duration ~/ 50).clamp(1, 2000);
+    if (confirmed) _completedGeneration = generation;
+    await _save(completed: confirmed);
+    if (!mounted ||
+        !_lifecycle.ownsSystem ||
+        _openingGeneration != null ||
+        generation != _mediaGeneration ||
+        !identical(source, _source) ||
+        !identical(episode, _episode)) {
+      return;
+    }
+    if (!confirmed) {
+      _error = 'Playback ended before a confirmed end checkpoint. Retry or choose another source.';
+      _busy = false;
+      _controls = true;
+      _refresh();
+      return;
+    }
     if (_app!.prefs.autoNext &&
         nextEpisode(widget.playlist, _episode?.id) != null) {
       await _next();

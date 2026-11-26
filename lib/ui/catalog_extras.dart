@@ -39,8 +39,16 @@ class DiscoveryDirectoryPage extends StatelessWidget {
             0,
             'year',
           ),
-          ('Most-viewed movies', 'پربازدیدترین فیلم‌ها', 'movie', 0, 'views'),
-          ('Most-viewed series', 'پربازدیدترین سریال‌ها', 'serie', 0, 'views'),
+          if (!AppScope.of(context).usesIranCatalogue) ...[
+            ('Most-viewed movies', 'پربازدیدترین فیلم‌ها', 'movie', 0, 'views'),
+            (
+              'Most-viewed series',
+              'پربازدیدترین سریال‌ها',
+              'serie',
+              0,
+              'views',
+            ),
+          ],
         ])
           ListTile(
             leading: const Icon(Icons.movie_filter_outlined),
@@ -323,7 +331,7 @@ class _ActorsPageState extends State<ActorsPage> {
             key: ValueKey(query),
             load: (page) =>
                 AppScope.read(context).api.actors(page: page, search: query),
-            builder: (items) => _PeopleGrid(items: items),
+            sliverBuilder: (items) => _PeopleGrid(items: items, sliver: true),
           ),
         ),
       ],
@@ -332,17 +340,47 @@ class _ActorsPageState extends State<ActorsPage> {
 }
 
 class _PeopleGrid extends StatelessWidget {
-  const _PeopleGrid({required this.items});
+  const _PeopleGrid({required this.items, this.sliver = false});
   final List<Map<String, dynamic>> items;
+  final bool sliver;
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 8,
-    runSpacing: 12,
-    children: [
-      for (final person
-          in items
-              .map(actorMetadata)
-              .where((row) => ContentPolicy.allowsText('${row['name']}')))
+  Widget build(BuildContext context) {
+    final people = items
+        .map(actorMetadata)
+        .where((row) => ContentPolicy.allowsText('${row['name']}'))
+        .toList();
+    if (!sliver) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 12,
+        children: [for (final person in people) _person(context, person)],
+      );
+    }
+    // Preserve the existing fixed-width cards and natural text heights. Only
+    // rows intersecting the viewport/cache are constructed, not the whole page.
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        final availableColumns = ((constraints.crossAxisExtent + 8) / 133).floor();
+        final columns = availableColumns > 0 ? availableColumns : 1;
+        return SliverList.builder(
+          itemCount: (people.length / columns).ceil(),
+          itemBuilder: (context, row) => Padding(
+            padding: EdgeInsets.only(bottom: (row + 1) * columns < people.length ? 12 : 0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 12,
+              children: [
+                for (final person in people.skip(row * columns).take(columns))
+                  _person(context, person),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _person(BuildContext context, Map<String, dynamic> person) =>
         SizedBox(
           width: 125,
           child: InkWell(
@@ -382,9 +420,7 @@ class _PeopleGrid extends StatelessWidget {
               ),
             ),
           ),
-        ),
-    ],
-  );
+        );
 }
 
 class ActorTitlesPage extends StatefulWidget {
@@ -494,12 +530,15 @@ class SubjectDirectoryPage extends StatelessWidget {
       load: (page) =>
           CatalogDiscovery(AppScope.read(context).api)
               .directory(kind, page: page),
-      builder: (items) => Column(
-        children: [
-          for (final item in items.where(
-            (row) => ContentPolicy.allowsText(_text(row, ['title'])),
-          ))
-            ListTile(
+      sliverBuilder: (items) {
+        final visible = items.where(
+          (row) => ContentPolicy.allowsText(_text(row, ['title'])),
+        ).toList();
+        return SliverList.builder(
+          itemCount: visible.length,
+          itemBuilder: (context, index) {
+            final item = visible[index];
+            return ListTile(
               leading: Icon(
                 kind == DiscoveryDirectory.themes
                     ? Icons.topic_outlined
@@ -516,9 +555,10 @@ class SubjectDirectoryPage extends StatelessWidget {
                 context,
                 SearchPage(initialQuery: _text(item, ['title'])),
               ),
-            ),
-        ],
-      ),
+            );
+          },
+        );
+      },
     ),
   );
 }
@@ -628,9 +668,9 @@ class _CuratedContents extends StatelessWidget {
 }
 
 class _PagedObjects extends StatefulWidget {
-  const _PagedObjects({super.key, required this.load, required this.builder});
+  const _PagedObjects({super.key, required this.load, required this.sliverBuilder});
   final Future<List<Map<String, dynamic>>> Function(int) load;
-  final Widget Function(List<Map<String, dynamic>>) builder;
+  final Widget Function(List<Map<String, dynamic>>) sliverBuilder;
   @override
   State<_PagedObjects> createState() => _PagedObjectsState();
 }
@@ -715,15 +755,20 @@ class _PagedObjectsState extends State<_PagedObjects> {
   @override
   Widget build(BuildContext context) => RefreshIndicator(
     onRefresh: _refresh,
-    child: ListView(
+    child: CustomScrollView(
       controller: _scroll,
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      children: [
-        Text(
-          '${items.length} ${tr(context, 'items loaded', 'مورد بارگذاری شده')}',
-        ),
-        widget.builder(items),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.all(16),
+          sliver: SliverMainAxisGroup(slivers: [
+            SliverToBoxAdapter(child: Text(
+              '${items.length} ${tr(context, 'items loaded', 'مورد بارگذاری شده')}',
+            )),
+            widget.sliverBuilder(items),
+            SliverToBoxAdapter(child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
         if (busy)
           const Padding(
             padding: EdgeInsets.all(24),
@@ -751,6 +796,10 @@ class _PagedObjectsState extends State<_PagedObjects> {
             },
             child: Text(tr(context, 'Load more', 'نمایش بیشتر')),
           ),
+              ],
+            )),
+          ]),
+        ),
       ],
     ),
   );

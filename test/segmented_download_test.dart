@@ -92,6 +92,8 @@ void main() {
       expect(sha256.convert(zip.findFile(r.filename)!.content).toString(),r.digest);
     }
     await File('${result.directory}/${resources.last.filename}').writeAsString('BAD!');
+    final indexed = (await engine.recover(verifyCompleted: false)).single;
+    expect(indexed.status, 'complete', reason: 'Indexing reads metadata only');
     expect(await engine.validate('hls'), isFalse);
   });
   test('redirected HLS master and children use effective URIs for all resources', () async {

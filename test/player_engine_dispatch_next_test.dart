@@ -52,6 +52,7 @@ class _Engine implements Player {
   ];
   final calls = <String>[];
   final opens = <Media>[];
+  Completer<void>? pendingSeek;
   @override
   PlatformPlayer? platform;
   @override
@@ -77,6 +78,7 @@ class _Engine implements Player {
   Future<void> seek(Duration position) async {
     calls.add('seek:${position.inSeconds}');
     stream.positions.add(position);
+    await pendingSeek?.future;
   }
 
   @override
@@ -108,7 +110,380 @@ class _Engine implements Player {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _HeldCompletionState extends AppState {
+  final completionSaved = Completer<void>();
+  final release = Completer<void>();
+  @override
+  Future<void> recordWatch(
+    TitleRecord title, {
+    int? episodeId,
+    String episodeTitle = '',
+    String sourceUrl = '',
+    double positionSeconds = 0,
+    double durationSeconds = 0,
+    bool completed = false,
+  }) async {
+    await super.recordWatch(
+      title,
+      episodeId: episodeId,
+      episodeTitle: episodeTitle,
+      sourceUrl: sourceUrl,
+      positionSeconds: positionSeconds,
+      durationSeconds: durationSeconds,
+      completed: completed,
+    );
+    if (completed) {
+      if (!completionSaved.isCompleted) completionSaved.complete();
+      await release.future;
+    }
+  }
+}
+
+class _HeldSourceSaveState extends _HeldCompletionState {
+  bool holdSourceSave = false;
+  final sourceSaveStarted = Completer<void>();
+  final releaseSourceSave = Completer<void>();
+  Completer<void>? laterSourceSave;
+
+  @override
+  Future<void> recordWatch(
+    TitleRecord title, {
+    int? episodeId,
+    String episodeTitle = '',
+    String sourceUrl = '',
+    double positionSeconds = 0,
+    double durationSeconds = 0,
+    bool completed = false,
+  }) async {
+    final hold = holdSourceSave && !completed;
+    final later = !completed ? laterSourceSave : null;
+    if (hold) holdSourceSave = false;
+    await super.recordWatch(
+      title,
+      episodeId: episodeId,
+      episodeTitle: episodeTitle,
+      sourceUrl: sourceUrl,
+      positionSeconds: positionSeconds,
+      durationSeconds: durationSeconds,
+      completed: completed,
+    );
+    if (hold) {
+      sourceSaveStarted.complete();
+      await releaseSourceSave.future;
+    }
+    await later?.future;
+  }
+}
+
 void main() {
+  for (final transition in ['dispatch', 'save failure', 'overlapping selection']) {
+    testWidgets(
+      'old EOF during manual source-save wait cannot skip the requested episode: $transition',
+      (tester) async {
+        final app = _HeldSourceSaveState();
+        final engine = _Engine();
+        const one = EpisodeRecord(
+          id: 11,
+          title: 'First',
+          sources: [MediaSource(url: 'https://media.test/1.mp4')],
+        );
+        const two = EpisodeRecord(
+          id: 12,
+          title: 'Second',
+          sources: [MediaSource(url: 'https://media.test/2.mp4')],
+        );
+        const three = EpisodeRecord(
+          id: 13,
+          title: 'Third',
+          sources: [MediaSource(url: 'https://media.test/3.mp4')],
+        );
+        addTearDown(() async {
+          if (!app.releaseSourceSave.isCompleted) app.releaseSourceSave.complete();
+          if (app.laterSourceSave?.isCompleted == false) {
+            app.laterSourceSave!.complete();
+          }
+          if (!app.release.isCompleted) app.release.complete();
+          await tester.pumpWidget(const SizedBox());
+          await tester.pumpAndSettle();
+          await engine.stream.close();
+          app.dispose();
+        });
+        await app.updateSettings(AppSettings());
+        await tester.pumpWidget(
+          AppScope(
+            state: app,
+            child: MaterialApp(
+              home: PlayerPage(
+                title: const TitleRecord(id: 2, title: 'Series'),
+                source: one.sources.single,
+                episode: one,
+                playlist: const [one, two, three],
+                playerFactory: () => engine,
+                videoControllerFactory: (_) => null,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        engine.stream.durations.add(const Duration(seconds: 600));
+        engine.stream.positions.add(const Duration(seconds: 599));
+        await tester.pump();
+        app.holdSourceSave = true;
+        await tester.tap(find.byTooltip('Next episode'));
+        await tester.pump();
+        expect(app.sourceSaveStarted.isCompleted, isTrue);
+        expect(engine.opens, hasLength(1));
+
+        // The old decoder finishes AFTER selection begins, while its checkpoint
+        // still belongs to episode one and the requested open cannot dispatch.
+        engine.stream.completedEvents.add(true);
+        await tester.pump();
+        if (transition == 'overlapping selection') {
+          app.laterSourceSave = Completer<void>();
+          await tester.tap(find.byTooltip('Next episode'));
+          await tester.pump();
+        }
+        if (transition == 'save failure') {
+          app.releaseSourceSave.completeError(StateError('Fixture save failure'));
+        } else {
+          app.releaseSourceSave.complete();
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+        if (transition == 'overlapping selection') {
+          expect(engine.opens, hasLength(1));
+          // The superseded open's finally must not clear the newer open's gate.
+          engine.stream.completedEvents.add(true);
+          await tester.pump();
+          app.laterSourceSave!.complete();
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        if (transition != 'save failure') {
+          expect(engine.opens.last.uri, two.sources.single.url);
+        } else {
+          expect(engine.opens, hasLength(1));
+        }
+        app.release.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(app.isEpisodeWatched(2, one.id), isFalse);
+        if (transition == 'save failure') {
+          // A rejected transition leaves episode one active, not permanently
+          // completion-blocked: its next genuine EOF must still advance normally.
+          engine.stream.completedEvents.add(true);
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(
+          engine.opens.map((media) => media.uri),
+          [one.sources.single.url, two.sources.single.url],
+          reason: 'Old EOF must not advance from the newly selected episode',
+        );
+        expect(find.text('Second'), findsOneWidget);
+        expect(app.isEpisodeWatched(2, one.id), transition == 'save failure');
+        expect(app.isEpisodeWatched(2, two.id), isFalse);
+      },
+    );
+  }
+
+  testWidgets('fallback pending seek to 100 percent is not a genuine EOF', (
+    tester,
+  ) async {
+    final app = AppState();
+    final engine = _Engine();
+    addTearDown(() async {
+      if (engine.pendingSeek?.isCompleted == false) {
+        engine.pendingSeek!.complete();
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await engine.stream.close();
+      app.dispose();
+    });
+    await app.updateSettings(AppSettings(closeOnCompletion: false));
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: PlayerPage(
+            title: const TitleRecord(id: 2, title: 'Movie'),
+            source: const MediaSource(url: 'https://media.test/film.mp4'),
+            playerFactory: () => engine,
+            videoControllerFactory: (_) => null,
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    engine.stream.durations.add(const Duration(seconds: 600));
+    engine.stream.positions.add(const Duration(seconds: 590));
+    await tester.pump();
+    engine.pendingSeek = Completer<void>();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(engine.calls, contains('seek:600'));
+    engine.stream.completedEvents.add(true);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(app.isEpisodeWatched(2, null), isFalse);
+  });
+
+  for (final timing in [(180, 600), (600, 0), (601, 600)]) {
+    testWidgets('fallback rejects unconfirmed EOF ${timing.$1}/${timing.$2}', (
+      tester,
+    ) async {
+      final app = AppState();
+      final engine = _Engine();
+      const one = EpisodeRecord(
+        id: 11,
+        title: 'First',
+        sources: [MediaSource(url: 'https://media.test/1.mp4')],
+      );
+      const two = EpisodeRecord(
+        id: 12,
+        title: 'Second',
+        sources: [MediaSource(url: 'https://media.test/2.mp4')],
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        await engine.stream.close();
+        app.dispose();
+      });
+      await app.updateSettings(AppSettings());
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            home: PlayerPage(
+              title: const TitleRecord(id: 2, title: 'Series'),
+              source: one.sources.single,
+              episode: one,
+              playlist: const [one, two],
+              playerFactory: () => engine,
+              videoControllerFactory: (_) => null,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      engine.stream.durations.add(Duration(seconds: timing.$2));
+      engine.stream.positions.add(Duration(seconds: timing.$1));
+      await tester.pump();
+      engine.stream.completedEvents.add(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(engine.opens, hasLength(1));
+      expect(app.isEpisodeWatched(2, one.id), isFalse);
+      expect(app.history.single.positionSeconds, timing.$1);
+    });
+  }
+
+  testWidgets(
+    'fallback movie marks only explicit near-end EOF and retains raw checkpoint',
+    (tester) async {
+      final app = AppState();
+      final engine = _Engine();
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        await engine.stream.close();
+        app.dispose();
+      });
+      await app.updateSettings(AppSettings(closeOnCompletion: false));
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            home: PlayerPage(
+              title: const TitleRecord(id: 2, title: 'Movie'),
+              source: const MediaSource(url: 'https://media.test/film.mp4'),
+              playerFactory: () => engine,
+              videoControllerFactory: (_) => null,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      engine.stream.durations.add(const Duration(seconds: 600));
+      engine.stream.positions.add(const Duration(seconds: 600));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      expect(app.isEpisodeWatched(2, null), isFalse);
+      engine.stream.positions.add(const Duration(milliseconds: 599250));
+      await tester.pump();
+      engine.stream.completedEvents.add(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(app.isEpisodeWatched(2, null), isTrue);
+      expect(app.history.single.positionSeconds, 599.25);
+    },
+  );
+
+  testWidgets(
+    'held completion save cannot auto-next over a manually selected episode',
+    (tester) async {
+      final app = _HeldCompletionState();
+      final engine = _Engine();
+      const one = EpisodeRecord(
+        id: 11,
+        title: 'First',
+        sources: [MediaSource(url: 'https://media.test/1.mp4')],
+      );
+      const two = EpisodeRecord(
+        id: 12,
+        title: 'Second',
+        sources: [MediaSource(url: 'https://media.test/2.mp4')],
+      );
+      const three = EpisodeRecord(
+        id: 13,
+        title: 'Third',
+        sources: [MediaSource(url: 'https://media.test/3.mp4')],
+      );
+      addTearDown(() async {
+        if (!app.release.isCompleted) app.release.complete();
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        await engine.stream.close();
+        app.dispose();
+      });
+      await app.updateSettings(AppSettings());
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            home: PlayerPage(
+              title: const TitleRecord(id: 2, title: 'Series'),
+              source: one.sources.single,
+              episode: one,
+              playlist: const [one, two, three],
+              playerFactory: () => engine,
+              videoControllerFactory: (_) => null,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      engine.stream.durations.add(const Duration(seconds: 600));
+      engine.stream.positions.add(const Duration(seconds: 599));
+      await tester.pump();
+      engine.stream.completedEvents.add(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(app.completionSaved.isCompleted, isTrue);
+      expect(
+        engine.opens,
+        hasLength(1),
+        reason: 'Must await durable completion save',
+      );
+      await tester.tap(find.byTooltip('Next episode'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(engine.opens.last.uri, two.sources.single.url);
+      app.release.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        engine.opens,
+        hasLength(2),
+        reason: 'Stale completion must not skip to episode three',
+      );
+      expect(app.isEpisodeWatched(2, one.id), isTrue);
+      expect(app.isEpisodeWatched(2, two.id), isFalse);
+    },
+  );
+
   testWidgets(
     'persisted Stretch dispatches actual fill geometry instead of contain',
     (tester) async {
@@ -653,6 +1028,9 @@ void main() {
       );
       expect(engine.opens.single.start, const Duration(seconds: 55));
       expect(app.history.single.positionSeconds, 60);
+      engine.stream.durations.add(const Duration(seconds: 600));
+      engine.stream.positions.add(const Duration(seconds: 600));
+      await tester.pump();
       engine.stream.completedEvents.add(true);
       await tester.pump(const Duration(milliseconds: 100));
       // The native decoder is replaced, not the actual player control dispatch.
@@ -664,7 +1042,9 @@ void main() {
       );
       expect(engine.opens.last.uri, two.sources.single.url);
       expect(find.text('Episode two'), findsOneWidget);
-      expect(app.history.single.positionSeconds, 60);
+      expect(app.history.single.positionSeconds, 600);
+      expect(app.isEpisodeWatched(title.id, one.id), isTrue);
+      expect(app.isEpisodeWatched(title.id, two.id), isFalse);
     },
   );
 }

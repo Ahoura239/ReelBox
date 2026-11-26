@@ -5,6 +5,9 @@
 /// are rejected separately. This also applies to imported/previously saved data.
 class ContentPolicy {
   static const _removedKeys = {
+    'comment',
+    'comments',
+    'replies',
     'channel',
     'channels',
     'livechannel',
@@ -214,22 +217,35 @@ class ContentPolicy {
 
   static bool allowsApiPath(Uri uri) {
     final path = _normal(uri.path);
-    final action = _normal(uri.queryParameters['action'] ?? '');
+    final actions = (uri.queryParametersAll['action'] ?? const <String>[]).map(
+      _normal,
+    );
     if (RegExp(
-      r'(^|/)(channels?|public[-_]?playlists?|news|updates?|support)(/|$)',
+      r'(^|/)(comments?|replies|reply|channels?|public[-_]?playlists?|news|updates?|support)([-_][a-z0-9_-]+)?(\.php|/|$)',
     ).hasMatch(path)) {
       return false;
     }
-    return !{
-      'showlist',
-      'show-list_fav',
-      'public-playlists',
-      'playlist-items',
-      'app-update',
-      'app-news',
-      'telegram',
-      'support',
-    }.contains(action);
+    return actions.every(
+      (action) =>
+          !{
+            'comment',
+            'comments',
+            'add-comment',
+            'reply',
+            'replies',
+            'pasokh',
+            'showlist',
+            'show-list_fav',
+            'public-playlists',
+            'playlist-items',
+            'app-update',
+            'app-news',
+            'telegram',
+            'support',
+          }.contains(action) &&
+          !RegExp(r'(^|[-_])(comments?|replies|reply|pasokh)([-_]|$)')
+              .hasMatch(action),
+    );
   }
 
   static bool _removedRecord(Map<String, dynamic> value) {
