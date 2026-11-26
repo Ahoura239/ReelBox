@@ -336,7 +336,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       await _lifecycle.open(
         save: () async {
           await revocation;
-          if (!mounted || !_lifecycle.ownsSystem || generation != _mediaGeneration) {
+          if (!mounted ||
+              !_lifecycle.ownsSystem ||
+              generation != _mediaGeneration) {
             return;
           }
           await _save();
@@ -737,18 +739,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                 onPressed: () => setState(() => _locked = true),
                                 icon: const Icon(Icons.lock_outline),
                               ),
-                              if (MediaPlatform.supported)
-                                IconButton(
-                                  tooltip: _casting
-                                      ? 'Cast controls'
-                                      : 'Cast to device',
-                                  onPressed: () => _guard(_castControls()),
-                                  icon: Icon(
-                                    _casting
-                                        ? Icons.cast_connected
-                                        : Icons.cast,
-                                  ),
-                                ),
                               IconButton(
                                 tooltip: 'Fullscreen',
                                 onPressed: () => _action('fullscreen'),
@@ -1249,85 +1239,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     await _applyDelays();
     _refresh();
-  }
-
-  Future<void> _castControls() async {
-    if (!_native!.connected) {
-      if (!await _native!.picker() && mounted) {
-        _notice('Cast picker is unavailable on this device.');
-      }
-      return;
-    }
-    _settingsOpen = true;
-    _hideTimer?.cancel();
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (sheet) => StatefulBuilder(
-        builder: (sheet, update) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.cast_connected),
-                title: Text(_native!.deviceName),
-                subtitle: Text(_mediaTitle),
-              ),
-              Text(
-                'Use the player timeline and episode buttons to control the TV.',
-              ),
-              if (!_casting)
-                FilledButton(
-                  onPressed: () async {
-                    await _native!.loadCast();
-                    if (sheet.mounted) Navigator.pop(sheet);
-                  },
-                  child: const Text('Cast this video'),
-                ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    tooltip: 'Remote play/pause',
-                    onPressed: !_casting
-                        ? null
-                        : () async {
-                            await _command(
-                              _effectivePlaying ? 'pause' : 'play',
-                            );
-                            if (sheet.mounted) update(() {});
-                          },
-                    icon: Icon(
-                      _effectivePlaying ? Icons.pause : Icons.play_arrow,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Choose Cast device',
-                    onPressed: () => _guard(_native!.picker().then((_) {})),
-                    icon: const Icon(Icons.cast),
-                  ),
-                ],
-              ),
-              Slider(
-                value: _castVolume,
-                onChanged: (v) {
-                  update(() => _castVolume = v);
-                  _guard(_setVolume(v));
-                },
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(sheet);
-                  _guard(_native!.disconnect());
-                },
-                child: const Text('Disconnect and resume here'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    _settingsOpen = false;
-    _scheduleHide();
   }
 
   Future<void> _externalPlayer() async {

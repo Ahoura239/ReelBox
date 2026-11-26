@@ -4,7 +4,6 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/api_service.dart';
 import 'state/app_state.dart';
 import 'ui/catalog.dart';
-import 'ui/app_update.dart';
 import 'ui/library.dart';
 
 class MyApp extends StatefulWidget {
@@ -104,11 +103,9 @@ class _MyAppState extends State<MyApp> {
         locale: Locale(state.locale),
         supportedLocales: const [Locale('en'), Locale('fa')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        home: LaunchUpdatePrompt(
-          child: state.prefs.introCompleted
-              ? const _AppShell()
-              : const FirstRunIntroPage(),
-        ),
+        home: state.prefs.introCompleted
+            ? const _AppShell()
+            : const FirstRunIntroPage(),
       ),
     ),
   );

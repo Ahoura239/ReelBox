@@ -66,7 +66,7 @@ def verify_native_plugin_registrant(apk, android_sdk, output_dir):
                        if line.strip() and not line.strip().startswith(('.line ', '#')))
     registry = r'Lio/flutter/embedding/engine/plugins/PluginRegistry;'
     required = [
-        'com/alexmercerind/media_kit_libs_android_video/MediaKitLibsAndroidVideoPlugin',
+
         'com/alexmercerind/media_kit_video/MediaKitVideoPlugin',
         'com/github/dart_lang/jni/JniPlugin',
         'io/flutter/plugins/sharedpreferences/SharedPreferencesPlugin',

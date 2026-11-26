@@ -28,7 +28,8 @@ void main() {
     ReelboxBootstrap(
       initialize: () async {
         // Native engine failure is recoverable too, not outside the startup guard.
-        MediaKit.ensureInitialized();
+        if (kIsWeb || (defaultTargetPlatform != TargetPlatform.android))
+          MediaKit.ensureInitialized();
         await state.initialize(discover: false);
         unawaited(
           state.api.initialize().catchError((Object _) {

@@ -16,8 +16,7 @@ class NativeDependencyTests(unittest.TestCase):
         def inspect_compile(jars, sources, classpath, destination):
             if len(sources) < 3:
                 return
-            self.assertIn(controls.SRC / 'AppUpdateInstaller.kt', sources,
-                          'MainActivity must compile with its new updater dependency')
+            self.assertIn(controls.SRC / 'MainActivity.kt', sources)
             available = []
             for item in classpath:
                 path = Path(item)

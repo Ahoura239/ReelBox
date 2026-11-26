@@ -19,7 +19,7 @@ GOOD = ARTIFACTS / 'reelbox-0.4.6-build10-original-arm64.apk'
 BAD = ARTIFACTS / 'reelbox-0.5.1-build13-arm64.apk'
 
 PLUGINS = (
-    'com/alexmercerind/media_kit_libs_android_video/MediaKitLibsAndroidVideoPlugin',
+
     'com/alexmercerind/media_kit_video/MediaKitVideoPlugin',
     'com/github/dart_lang/jni/JniPlugin',
     'io/flutter/plugins/sharedpreferences/SharedPreferencesPlugin',

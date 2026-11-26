@@ -19,19 +19,9 @@ class MainActivity : FlutterActivity() {
     private lateinit var mediaChannel: MethodChannel
     private var playerActive = false
     private var nativePlayerRequestId: String? = null
-    private var updateChannel: MethodChannel? = null
-
-    private val updateExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val updateBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         nativePlayerRequestId = savedInstanceState?.getString(NativePlayerRequests.REQUEST_ID)
         super.onCreate(savedInstanceState)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        AndroidUsage.onStart(applicationContext)
     }
 
     override fun onSaveInstanceState(outState: android.os.Bundle) {
@@ -52,44 +42,9 @@ class MainActivity : FlutterActivity() {
         nativePlayerRequestId = null
         NativePlayerRequests.results.finish(id)
     }
-    private var cast: ReelboxCast? = null
-    private fun castBridge(): ReelboxCast = cast ?: ReelboxCast(this, mediaChannel).also { cast = it }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.reelbox/update").also { channel ->
-            channel.setMethodCallHandler { call, result ->
-                if (call.method != "installUpdate") {
-                    result.notImplemented()
-                } else if (!updateBusy.compareAndSet(false, true)) {
-                    result.error("UPDATE_BUSY", "An update is already being verified.", null)
-                } else {
-                    val args = call.arguments as? Map<*, *>
-                    val path = args?.get("path") as? String
-                    val hash = args?.get("sha256") as? String
-                    val version = args?.get("versionCode")
-                    val size = args?.get("sizeBytes")
-                    if (path == null || hash == null || (version !is Int && version !is Long) || (size !is Int && size !is Long)) {
-                        updateBusy.set(false)
-                        result.error("UPDATE_INVALID", "Invalid update metadata.", null)
-                    } else updateExecutor.execute {
-                        val file = try {
-                            AppUpdateInstaller.verify(this, path, hash, (version as Number).toLong(), (size as Number).toLong())
-                        } catch (_: Exception) { null }
-                        runOnUiThread {
-                            try {
-                                if (isFinishing || isDestroyed || file == null) {
-                                    result.error("UPDATE_INVALID", "The update could not be verified.", null)
-                                } else result.success(AppUpdateInstaller.open(this, file))
-                            } catch (_: Exception) {
-                                result.error("UPDATE_INSTALL", "Android could not open the update installer.", null)
-                            } finally { updateBusy.set(false) }
-                        }
-                    }
-                }
-            }
-        }
         mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.reelbox/media")
         NativeMediaEvents.channel = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
@@ -142,11 +97,6 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "backgroundPlaybackStop" -> { BackgroundPlaybackService.stop(this); result.success(null) }
-                    "castShowPicker" -> result.success(castBridge().showPicker())
-                    "castGetState" -> result.success(castBridge().getState())
-                    "castLoad" -> castBridge().load(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(), result)
-                    "castCommand" -> castBridge().command(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(), result)
-                    "castDisconnect" -> { castBridge().disconnect(); result.success(null) }
                     "openNativePlayer" -> {
                         val launch = NativePlayerLaunch.from(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
                             VlcPlayerActivity.ownedRoots(this))
@@ -183,9 +133,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
 
-        updateChannel?.setMethodCallHandler(null)
-        updateChannel = null
-        updateExecutor.shutdownNow()
         // Keep a pending reply through host configuration changes; a permanently
         // closing host must not leak the result callback or native activity.
         if (!isChangingConfigurations && nativePlayerRequestId != null &&
@@ -194,8 +141,6 @@ class MainActivity : FlutterActivity() {
             NativePlayerRequests.results.dispose()
             nativePlayerRequestId = null
         }
-        cast?.dispose()
-        cast = null
         if (::mediaChannel.isInitialized && NativeMediaEvents.channel === mediaChannel) {
             BackgroundPlaybackService.stop(this)
             NativeMediaEvents.channel = null

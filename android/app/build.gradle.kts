@@ -1,28 +1,10 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val signingFile = file(System.getenv("REELBOX_SIGNING_PROPERTIES")
-    ?: "${System.getProperty("user.home")}/.config/reelbox-signing/keystore.properties")
-val signingProperties = Properties().apply {
-    if (signingFile.isFile) signingFile.inputStream().use { load(it) }
-}
-
 android {
-    signingConfigs {
-        create("release") {
-            if (signingFile.isFile) {
-                storeFile = file(signingProperties.getProperty("storeFile"))
-                storePassword = signingProperties.getProperty("storePassword")
-                keyAlias = signingProperties.getProperty("keyAlias")
-                keyPassword = signingProperties.getProperty("keyPassword")
-            }
-        }
-    }
     namespace = "org.reelbox.reelbox"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -61,8 +43,6 @@ android {
 
     buildTypes {
         release {
-            // Missing release keys fail closed; never use Android's debug signer.
-            signingConfig = signingConfigs.getByName("release")
             // Keep Dart AOT release mode; avoid the Java R8/resource shrinker
             // on the constrained build host. This increases APK size.
             isMinifyEnabled = false
@@ -81,12 +61,8 @@ dependencies {
     // Maven Central metadata verified 2026-11-04: latest stable 3.7.7;
     // 4.0.0-eap29 is a prerelease. API checked against published sources/classes.jar.
     implementation("org.videolan.android:libvlc-all:3.7.7")
-    // Google currently documents 23.0.0, but its MediaRouter 1.9 beta requires
-    // compileSdk 37. Use verified 22.3.1 on this repository's installed SDK 35.
-    implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
-    implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.core:core:1.16.0")
-    implementation("androidx.mediarouter:mediarouter:1.8.1")
+    implementation("androidx.media:media:1.6.0")
 }
 
 flutter {

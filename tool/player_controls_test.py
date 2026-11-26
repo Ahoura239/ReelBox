@@ -83,7 +83,7 @@ def main():
                 sources = [SRC / name for name in [
                     'NativeUrlPolicy.kt', 'NativePlayerPolicy.kt', 'NativeFileIntents.kt',
                     'PlayerControlsState.kt', 'PlayerOverlayView.kt', 'VlcPlayerActivity.kt',
-                    'AppUpdateInstaller.kt', 'MainActivity.kt',
+                    'MainActivity.kt',
                 ]]
                 compile_sources(jars, sources, [*jars, *deps], Path(temp) / 'native')
                 print('Native player compilation PASS: actual Android 36 / LibVLC 3.7.7 SDKs', flush=True)

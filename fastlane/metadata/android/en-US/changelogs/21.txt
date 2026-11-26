@@ -1,1 +1,1 @@
-Fixes offline playback and adds an anonymous launch count to the website build.
+Fixes offline playback.

@@ -9,7 +9,6 @@ import '../data/api_service.dart';
 import '../data/catalog_discovery.dart';
 import '../data/content_policy.dart';
 import '../data/models.dart';
-import '../data/home_banners.dart';
 import '../media/player_page.dart';
 import '../media/media_platform.dart';
 import '../media/download_button.dart';
@@ -17,7 +16,6 @@ import '../media/download_service.dart';
 import '../state/app_state.dart';
 import 'collections.dart';
 import 'common.dart';
-import 'home_banners.dart';
 part 'catalog_extras.dart';
 
 void _push(BuildContext context, Widget page) =>
@@ -120,12 +118,10 @@ class DiscoverPage extends StatefulWidget {
 
 class _DiscoverPageState extends State<DiscoverPage> {
   Future<_HomeFeed>? _home;
-  Future<List<HomeBanner>>? _banners;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _home ??= _loadHome();
-    _banners ??= HomeBannerService(AppScope.read(context).api).load();
   }
 
   Future<_HomeFeed> _loadHome() {
@@ -137,7 +133,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _retry() => setState(() {
     _home = _loadHome();
-    _banners = HomeBannerService(AppScope.read(context).api).load();
   });
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -212,7 +207,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
           ],
         ),
       ),
-      (_) => HomeBanners(future: _banners!),
       (context) => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),

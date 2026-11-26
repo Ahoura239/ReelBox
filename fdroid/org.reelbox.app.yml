@@ -1,0 +1,39 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: The catalogue references media and artwork on third-party services.
+  TetheredNet:
+    en-US: The production catalogue endpoint cannot be changed in the app.
+Categories:
+  - Multimedia
+License: GPL-3.0-only
+WebSite: https://reelbox.dartty.top/
+SourceCode: https://github.com/Ahoura239/ReelBox
+IssueTracker: https://github.com/Ahoura239/ReelBox/issues
+
+RepoType: git
+Repo: https://github.com/Ahoura239/ReelBox.git
+
+Builds:
+  - versionName: 0.5.5
+    versionCode: 21
+    commit: fdroid-0.5.5-21
+    output: build/app/outputs/flutter-apk/app-release.apk
+    srclibs:
+      - flutter@c197ca5199e9ee5661e865596c9c07294dfab51c
+    rm:
+      - third_party/libvlc/libvlc-all-3.7.7-sources.jar
+    prebuild:
+      - export PUB_CACHE="$PWD/.pub-cache"
+      - $$flutter$$/bin/flutter config --no-analytics
+      - $$flutter$$/bin/flutter pub get --enforce-lockfile
+    ndk: r28c
+    scandelete:
+      - .pub-cache
+    build:
+      - export PUB_CACHE="$PWD/.pub-cache"
+      - $$flutter$$/bin/flutter build apk --release --no-pub --target-platform=android-arm64
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 0.5.5
+CurrentVersionCode: 21
