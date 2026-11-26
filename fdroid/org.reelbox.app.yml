@@ -16,7 +16,7 @@ Repo: https://github.com/Ahoura239/ReelBox.git
 Builds:
   - versionName: 0.5.5
     versionCode: 21
-    commit: fdroid-0.5.5-21
+    commit: 27fb0383eabf161f372c50b42e4440851d44725a
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
       - flutter@c197ca5199e9ee5661e865596c9c07294dfab51c
@@ -26,9 +26,14 @@ Builds:
       - export PUB_CACHE="$PWD/.pub-cache"
       - $$flutter$$/bin/flutter config --no-analytics
       - $$flutter$$/bin/flutter pub get --enforce-lockfile
+      - rm -rf .pub-cache/hosted/pub.dev/*/example
+      - rm -rf .pub-cache/hosted/pub.dev/jni_flutter-1.0.4+1/android_test_runner
+      - rm -rf .pub-cache/hosted/pub.dev/platform-3.2.0/out
+      - rm -rf .pub-cache/hosted/pub.dev/record_use-0.6.0/test_data
+      - rm -rf .pub-cache/hosted/pub.dev/shared_preferences-2.5.6/extension/devtools/build
+      - rm -rf .pub-cache/hosted/pub.dev/vm_service-15.4.0/test/test_package
     ndk: r28c
-    scandelete:
-      - .pub-cache
+
     build:
       - export PUB_CACHE="$PWD/.pub-cache"
       - $$flutter$$/bin/flutter build apk --release --no-pub --target-platform=android-arm64

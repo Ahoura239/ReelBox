@@ -8,7 +8,7 @@ artwork and video still use the ReelBox service and external media hosts.
 ## Build
 
 Use Flutter 3.47.9 (commit `c197ca5199e9ee5661e865596c9c07294dfab51c`),
-OpenJDK 17 and the Android SDK and NDK selected by that Flutter version.
+OpenJDK 17, Android SDK 36 and NDK 28.2.13676358.
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -26,4 +26,6 @@ website installation in place.
 - Review `TetheredNet` and `NonFreeNet`: the catalogue has a fixed endpoint
   and points to third-party media hosts. Some media sources still use HTTP.
 - Confirm rights for the catalogue, artwork and media before submitting.
+- Ask reviewers to confirm whether the pinned Maven Central LibVLC AAR can be reused
+  or must be built from the upstream source pins.
 - [LibVLC source and license notices](../third_party/libvlc/README.md).
