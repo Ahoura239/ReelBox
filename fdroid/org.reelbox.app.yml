@@ -16,13 +16,12 @@ Repo: https://github.com/Ahoura239/ReelBox.git
 Builds:
   - versionName: 0.5.5
     versionCode: 21
-    commit: 27fb0383eabf161f372c50b42e4440851d44725a
+    commit: 0c04cfe1a681f94c636cc07ecc72e627bbe2076e
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
       - flutter@c197ca5199e9ee5661e865596c9c07294dfab51c
     rm:
       - third_party/libvlc/libvlc-all-3.7.7-sources.jar
-
     prebuild:
       - export PUB_CACHE="$PWD/.pub-cache"
       - $$flutter$$/bin/flutter config --no-analytics
