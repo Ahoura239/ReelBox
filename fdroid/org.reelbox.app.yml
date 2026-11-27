@@ -22,8 +22,7 @@ Builds:
       - flutter@c197ca5199e9ee5661e865596c9c07294dfab51c
     rm:
       - third_party/libvlc/libvlc-all-3.7.7-sources.jar
-      - android/app/src/main/kotlin/org/reelbox/reelbox/UsageReporter.kt
-      - android/app/src/test/kotlin/org/reelbox/reelbox/UsageReporterTest.kt
+
     prebuild:
       - export PUB_CACHE="$PWD/.pub-cache"
       - $$flutter$$/bin/flutter config --no-analytics

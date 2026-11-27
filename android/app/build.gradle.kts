@@ -43,10 +43,10 @@ android {
 
     buildTypes {
         release {
-            // Keep Dart AOT release mode; avoid the Java R8/resource shrinker
-            // on the constrained build host. This increases APK size.
-            isMinifyEnabled = false
+            // Drop the Flutter embedding's unused Play Store split loader.
+            isMinifyEnabled = true
             isShrinkResources = false
+            proguardFiles("proguard-rules.pro")
         }
     }
 }

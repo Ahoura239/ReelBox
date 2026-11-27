@@ -48,6 +48,8 @@ with zipfile.ZipFile(a.apk) as z:
     dex = b'\x00'.join(z.read(n) for n in z.namelist() if re.fullmatch(r'classes\d*\.dex', n))
     require(b'Lorg/reelbox/reelbox/VlcPlayerActivity;' in dex, 'Native VLC activity not compiled')
     for value in [b'Lcom/google/android/gms/', b'/AndroidUsage;', b'/AppUpdateInstaller;',
+                  b'Lcom/google/android/play/core/', b'/FlutterPlayStoreSplitApplication;',
+                  b'/PlayStoreDeferredComponentManager;', b'/UsageReporter;',
                   b'/MediaKitLibsAndroidVideoPlugin;']:
         require(value not in dex, f'Unexpected DEX identifier: {value.decode()}')
     with z.open(f'lib/{abi}/libapp.so') as f:
