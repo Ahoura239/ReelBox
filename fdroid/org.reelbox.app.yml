@@ -16,7 +16,7 @@ Repo: https://github.com/Ahoura239/ReelBox.git
 Builds:
   - versionName: 0.5.5
     versionCode: 21
-    commit: 0c04cfe1a681f94c636cc07ecc72e627bbe2076e
+    commit: 3493f42c3bf9ed2f96603027e0da8b48b10ad629
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
       - flutter@c197ca5199e9ee5661e865596c9c07294dfab51c
