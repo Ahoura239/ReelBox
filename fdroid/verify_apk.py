@@ -28,8 +28,10 @@ require(f"native-code: '{abi}'" in badging, 'Wrong APK ABI')
 manifest = subprocess.check_output([a.aapt, 'dump', 'xmltree', a.apk, 'AndroidManifest.xml'], text=True)
 require(('android.intent.category.LEANBACK_LAUNCHER' in manifest) == (a.edition == 'tv'),
         'Wrong Android TV launcher configuration')
-for value in ['android.permission.REQUEST_INSTALL_PACKAGES', 'com.google.android.gms.cast',
-              'CastPickerActivity']:
+require(('android.permission.REQUEST_INSTALL_PACKAGES' in manifest) == (a.edition == 'phone'),
+        'Wrong updater permission for this edition')
+for value in ['android.permission.INSTALL_PACKAGES', 'android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION',
+              'com.google.android.gms.cast', 'CastPickerActivity']:
     require(value not in manifest, f'Unexpected manifest entry: {value}')
 
 with zipfile.ZipFile(a.apk) as z:
@@ -47,14 +49,18 @@ with zipfile.ZipFile(a.apk) as z:
                 f'Unexpected bundled Android player library: {name}')
     dex = b'\x00'.join(z.read(n) for n in z.namelist() if re.fullmatch(r'classes\d*\.dex', n))
     require(b'Lorg/reelbox/reelbox/VlcPlayerActivity;' in dex, 'Native VLC activity not compiled')
-    for value in [b'Lcom/google/android/gms/', b'/AndroidUsage;', b'/AppUpdateInstaller;',
+    require((b'/AppUpdateInstaller;' in dex) == (a.edition == 'phone'),
+            'Wrong updater implementation for this edition')
+    for value in [b'Lcom/google/android/gms/', b'/AndroidUsage;',
                   b'Lcom/google/android/play/core/', b'/FlutterPlayStoreSplitApplication;',
                   b'/PlayStoreDeferredComponentManager;', b'/UsageReporter;',
                   b'/MediaKitLibsAndroidVideoPlugin;']:
         require(value not in dex, f'Unexpected DEX identifier: {value.decode()}')
     with z.open(f'lib/{abi}/libapp.so') as f:
         aot = f.read()
-    for value in [b'installUpdate', b'Cast to device', b'Advertisement']:
+    for value in [b'installUpdate', b'canUseWebsiteUpdates', b'openFDroid']:
+        require((value in aot) == (a.edition == 'phone'), f'Wrong updater wiring: {value.decode()}')
+    for value in [b'Cast to device', b'Advertisement']:
         require(value not in aot, f'Unexpected app code string: {value.decode()}')
 
 sign = subprocess.run([a.apksigner, 'verify', a.apk], capture_output=True, text=True)

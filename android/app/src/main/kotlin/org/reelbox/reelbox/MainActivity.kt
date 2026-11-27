@@ -19,6 +19,10 @@ class MainActivity : FlutterActivity() {
     private lateinit var mediaChannel: MethodChannel
     private var playerActive = false
     private var nativePlayerRequestId: String? = null
+    private var updateChannel: MethodChannel? = null
+    private val updateExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val updateBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         nativePlayerRequestId = savedInstanceState?.getString(NativePlayerRequests.REQUEST_ID)
         super.onCreate(savedInstanceState)
@@ -45,6 +49,46 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.reelbox/update").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "canUseWebsiteUpdates" -> result.success(AppUpdateInstaller.canUseWebsiteUpdates(this))
+                    "openFDroid" -> result.success(try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=org.reelbox.app"))
+                            .setPackage("org.fdroid.fdroid"))
+                        true
+                    } catch (_: ActivityNotFoundException) { false })
+                    "installUpdate" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val path = args?.get("path") as? String
+                        val hash = args?.get("sha256") as? String
+                        val version = args?.get("versionCode")
+                        val size = args?.get("sizeBytes")
+                        if (path == null || hash == null || (version !is Int && version !is Long) || (size !is Int && size !is Long)) {
+                            result.error("UPDATE_INVALID", "Invalid update metadata.", null)
+                        } else if (!updateBusy.compareAndSet(false, true)) {
+                            result.error("UPDATE_BUSY", "An update is already being verified.", null)
+                        } else updateExecutor.execute {
+                            val file = try {
+                                if (AppUpdateInstaller.canUseWebsiteUpdates(this)) {
+                                    AppUpdateInstaller.verify(this, path, hash, (version as Number).toLong(), (size as Number).toLong())
+                                } else null
+                            } catch (_: Exception) { null }
+                            runOnUiThread {
+                                try {
+                                    if (isFinishing || isDestroyed || file == null) {
+                                        result.error("UPDATE_INVALID", "The update could not be verified.", null)
+                                    } else result.success(AppUpdateInstaller.open(this, file))
+                                } catch (_: Exception) {
+                                    result.error("UPDATE_INSTALL", "Android could not open the update installer.", null)
+                                } finally { updateBusy.set(false) }
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.reelbox/media")
         NativeMediaEvents.channel = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
@@ -132,7 +176,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-
+        updateChannel?.setMethodCallHandler(null)
+        updateChannel = null
+        updateExecutor.shutdownNow()
         // Keep a pending reply through host configuration changes; a permanently
         // closing host must not leak the result callback or native activity.
         if (!isChangingConfigurations && nativePlayerRequestId != null &&

@@ -2,8 +2,16 @@
 
 Use the `fdroid` branch for org.reelbox.app. The website version is on `main`.
 This branch keeps LibVLC for Android playback. It leaves out Google Cast,
-the in-app installer, launch reporting and the remote banner feed. Catalogue,
+launch reporting and the remote banner feed. Catalogue,
 artwork and video still use the ReelBox service and external media hosts.
+
+## Updates
+
+Open **More → About Reelbox → Check for updates**. An install signed with
+the website key can check the ReelBox feed and download a newer APK after you
+approve it. The app warns that this bypasses F-Droid's checks. Android asks
+before installing. Builds signed with any other key offer to open F-Droid
+instead. There are no checks on launch.
 
 ## Build
 
@@ -25,7 +33,6 @@ website installation in place.
 - Use [org.reelbox.app.yml](org.reelbox.app.yml) as the draft `fdroiddata` recipe.
 - Review `TetheredNet` and `NonFreeNet`: the catalogue has a fixed endpoint
   and points to third-party media hosts. Some media sources still use HTTP.
-- Confirm rights for the catalogue, artwork and media before submitting.
 - Ask reviewers to confirm whether the pinned Maven Central LibVLC AAR can be reused
   or must be built from the upstream source pins.
 - [LibVLC source and license notices](../third_party/libvlc/README.md).

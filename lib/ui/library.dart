@@ -14,6 +14,7 @@ import '../data/models.dart';
 import '../media/downloads_page.dart';
 import '../media/player_page.dart';
 import '../state/app_state.dart';
+import 'app_update.dart';
 import 'catalog.dart';
 import 'collections.dart';
 import 'common.dart';
@@ -1265,6 +1266,7 @@ class _AboutReelboxPageState extends State<_AboutReelboxPage> {
               );
             },
           ),
+          const AppUpdateTile(),
           Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
