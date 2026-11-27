@@ -1,3 +1,10 @@
+import com.android.build.api.artifact.ScopedArtifact
+import com.android.build.api.variant.ScopedArtifacts
+import java.io.InputStream
+import java.util.jar.JarEntry
+import java.util.jar.JarFile
+import java.util.jar.JarOutputStream
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -43,10 +50,8 @@ android {
 
     buildTypes {
         release {
-            // Drop the Flutter embedding's unused Play Store split loader.
-            isMinifyEnabled = true
+            isMinifyEnabled = false
             isShrinkResources = false
-            proguardFiles("proguard-rules.pro")
         }
     }
 }
@@ -67,4 +72,65 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+// The pinned embedding ships an optional Play Store split loader. ReelBox has
+// no deferred components. Drop just the unused loader before dexing, without
+// shrinking or rewriting the rest of the Flutter embedding and its plugins.
+abstract class RemovePlayStoreLoader : DefaultTask() {
+    @get:Classpath abstract val inputJars: ListProperty<RegularFile>
+    @get:Classpath abstract val inputDirectories: ListProperty<Directory>
+    @get:OutputFile abstract val output: RegularFileProperty
+
+    @TaskAction fun run() {
+        val manager = "io/flutter/embedding/engine/deferredcomponents/PlayStoreDeferredComponentManager"
+        val expected = setOf(
+            "io/flutter/embedding/android/FlutterPlayStoreSplitApplication.class",
+            "$manager.class", "${manager}\$1.class", "${manager}\$FeatureInstallStateUpdatedListener.class",
+        )
+        val removed = mutableSetOf<String>()
+        val written = mutableSetOf<String>()
+        val outputFile = output.get().asFile
+        outputFile.parentFile.mkdirs()
+        try {
+            JarOutputStream(outputFile.outputStream().buffered()).use { jar ->
+                fun copy(name: String, content: () -> InputStream) {
+                    if (!name.endsWith(".class") || name == "module-info.class" || name.startsWith("META-INF/versions/")) return
+                    if (name in expected) {
+                        check(removed.add(name)) { "Duplicate Flutter split loader class: $name" }
+                        return
+                    }
+                    check(written.add(name)) { "Duplicate Android runtime class: $name" }
+                    jar.putNextEntry(JarEntry(name).apply { time = 0 })
+                    content().use { it.copyTo(jar) }
+                    jar.closeEntry()
+                }
+                inputJars.get().forEach { input ->
+                    JarFile(input.asFile).use { source ->
+                        source.entries().asSequence().filterNot { it.isDirectory }.sortedBy { it.name }.forEach { entry ->
+                            copy(entry.name) { source.getInputStream(entry) }
+                        }
+                    }
+                }
+                inputDirectories.get().forEach { input ->
+                    val root = input.asFile
+                    root.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(root).invariantSeparatorsPath }.forEach { file ->
+                        copy(file.relativeTo(root).invariantSeparatorsPath) { file.inputStream() }
+                    }
+                }
+            }
+            check(removed == expected) { "Flutter split loader changed; missing ${expected - removed}" }
+        } catch (failure: Throwable) {
+            outputFile.delete()
+            throw failure
+        }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val filter = tasks.register<RemovePlayStoreLoader>("removePlayStoreLoader")
+    variant.artifacts.forScope(ScopedArtifacts.Scope.ALL).use(filter).toTransform(
+        ScopedArtifact.CLASSES, RemovePlayStoreLoader::inputJars,
+        RemovePlayStoreLoader::inputDirectories, RemovePlayStoreLoader::output,
+    )
 }
