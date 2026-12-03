@@ -71,6 +71,36 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  test('published library metadata is deeply immutable across saves', () async {
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(api: CatalogApi());
+    addTearDown(state.dispose);
+    await state.initialize(discover: false);
+    await state.toggleSaved(
+      const TitleRecord(
+        id: 33,
+        title: 'Saved film',
+        genres: [Tag(id: 1, title: 'Drama')],
+        sources: [MediaSource(url: 'https://media.example/saved.mp4')],
+        raw: {
+          'details': {
+            'names': ['Saved film'],
+          },
+        },
+      ),
+    );
+    final saved = state.saved.single;
+    expect(saved.genres.clear, throwsUnsupportedError);
+    expect(saved.sources.clear, throwsUnsupportedError);
+    expect(
+      () => (saved.raw['details']['names'] as List).clear(),
+      throwsUnsupportedError,
+    );
+    await state.createCollection('Weekend');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(AppState.storageKey), state.exportLibrary());
+  });
+
   for (final kind in ['movie', 'serie']) {
     testWidgets('$kind can be added to existing local collections', (
       tester,
@@ -90,11 +120,23 @@ void main() {
       addTearDown(state.dispose);
       await state.createCollection('Weekend');
       await state.createCollection('Favorites');
+      await state.recordWatch(
+        const TitleRecord(id: 8, title: 'Unrelated history'),
+        sourceUrl: 'https://media.example/film',
+        positionSeconds: 30,
+        durationSeconds: 900,
+      );
+      final history = state.history;
       await tester.pumpAndSettle();
 
       await _tap(tester, find.text('Add to collection'));
       await _tap(tester, find.text('Weekend'));
       await _tap(tester, find.text('Favorites'));
+      expect(
+        state.history,
+        same(history),
+        reason: 'Unchanged history stays canonical',
+      );
       expect(
         tester
             .widget<CheckboxListTile>(

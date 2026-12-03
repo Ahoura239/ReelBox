@@ -200,7 +200,11 @@ String _bytes(int bytes) {
 }
 
 class DownloadsPage extends StatefulWidget {
-  const DownloadsPage({super.key});
+  const DownloadsPage({super.key}) : series = null;
+
+  const DownloadsPage.forSeries(this.series, {super.key});
+
+  final ({String libraryKey, String title})? series;
   @override
   State<DownloadsPage> createState() => _DownloadsPageState();
 }
@@ -228,7 +232,26 @@ class _DownloadsPageState extends State<DownloadsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(tr(context, 'Downloads', 'دانلودها'))),
+    appBar: AppBar(
+      title: Text(widget.series?.title ?? tr(context, 'Downloads', 'دانلودها')),
+      actions: [
+        ListenableBuilder(
+          listenable: service,
+          builder: (context, _) =>
+              service.initialized && service.networkPolicyFailed
+              ? IconButton(
+                  tooltip: tr(
+                    context,
+                    'Download network preference not applied. Retry',
+                    'تنظیم شبکه دانلود اعمال نشد. تلاش دوباره',
+                  ),
+                  icon: const Icon(Icons.wifi_off_outlined),
+                  onPressed: () => action(service.refresh()),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    ),
     body: !service.supported
         ? Center(
             child: Padding(
@@ -246,7 +269,8 @@ class _DownloadsPageState extends State<DownloadsPage> {
         : FutureBuilder<void>(
             future: startup,
             builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
+              if (!service.initialized &&
+                  snapshot.connectionState != ConnectionState.done) {
                 return const Center(child: CircularProgressIndicator());
               }
               if (snapshot.hasError) {
@@ -274,7 +298,43 @@ class _DownloadsPageState extends State<DownloadsPage> {
               return AnimatedBuilder(
                 animation: service,
                 builder: (context, _) {
+                  final series = widget.series;
                   final items = service.items;
+                  if (series != null) {
+                    final episodes = items
+                        .where(
+                          (entry) => _seriesKey(entry) == series.libraryKey,
+                        )
+                        .toList();
+                    // Download metadata stores episode IDs, not season/episode
+                    // numbers. Keep variants together without guessing numbers.
+                    final byEpisode = <int, List<DownloadEntry>>{};
+                    for (final entry in episodes) {
+                      (byEpisode[entry.episodeId!] ??= []).add(entry);
+                    }
+                    final rows = byEpisode.values
+                        .expand((entries) => entries)
+                        .toList();
+                    return _list(
+                      count: rows.isEmpty ? 1 : rows.length,
+                      builder: (context, index) => rows.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Text(
+                                tr(
+                                  context,
+                                  'No episode downloads',
+                                  'قسمت دانلودشده‌ای وجود ندارد',
+                                ),
+                              ),
+                            )
+                          : _downloadCard(
+                              context,
+                              rows[index],
+                              showSeriesName: false,
+                            ),
+                    );
+                  }
                   if (items.isEmpty) {
                     return Center(
                       child: Padding(
@@ -310,170 +370,202 @@ class _DownloadsPageState extends State<DownloadsPage> {
                       ),
                     );
                   }
-                  return RefreshIndicator(
-                    onRefresh: () => action(service.refresh()),
-                    child: ListView.builder(
-                      padding: const EdgeInsets.all(16),
-                      itemCount: items.length,
-                      itemBuilder: (_, i) {
-                        final entry = items[i];
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 14),
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  entry.title,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleMedium,
-                                ),
-                                if (entry.episodeTitle.isNotEmpty)
-                                  Text(entry.episodeTitle),
-                                const SizedBox(height: 6),
-                                if (entry.quality.isNotEmpty)
-                                  Text(entry.quality),
-                                if (entry.isSegmented)
-                                  Text(
-                                    tr(
-                                      context,
-                                      'Offline package · interrupted packaging resumes from verified segments after reopening. Export includes all media files.',
-                                      'بسته آفلاین · پس از باز کردن دوباره، از قطعه‌های تأییدشده ادامه می‌یابد. خروجی شامل همه فایل‌ها است.',
-                                    ),
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall,
-                                  ),
-                                const SizedBox(height: 10),
-                                DownloadTransferDetails(entry: entry),
-                                Wrap(
-                                  spacing: 8,
-                                  children: [
-                                    DownloadControls(
-                                      key: ValueKey('controls:${entry.id}'),
-                                      entry: entry,
-                                      onPause: () => service.pause(entry),
-                                      onResume: () => service.resume(entry),
-                                      onRetry: () => service.retry(entry),
-                                      onCancel: () => service.cancel(entry),
-                                    ),
-                                    if (entry.isComplete) ...[
-                                      FilledButton.tonalIcon(
-                                        icon: const Icon(Icons.play_arrow),
-                                        label: Text(
-                                          tr(
-                                            context,
-                                            'Play offline',
-                                            'پخش آفلاین',
-                                          ),
-                                        ),
-                                        onPressed: () =>
-                                            action(playOffline(entry)),
-                                      ),
-                                      IconButton(
-                                        tooltip: tr(
-                                          context,
-                                          'Open file externally',
-                                          'باز کردن فایل بیرونی',
-                                        ),
-                                        icon: const Icon(Icons.open_in_new),
-                                        onPressed: () =>
-                                            action(service.open(entry)),
-                                      ),
-                                      IconButton(
-                                        tooltip: tr(
-                                          context,
-                                          'Reveal / export offline media',
-                                          'نمایش / خروجی رسانه آفلاین',
-                                        ),
-                                        icon: const Icon(Icons.ios_share),
-                                        onPressed: () =>
-                                            action(service.reveal(entry)),
-                                      ),
-                                    ],
-                                    if (!entry.isSegmented)
-                                      ExternalDownloadMenu(
-                                        onSelected: (package) => action(
-                                          service.externalDownloader(
-                                            entry,
-                                            packageName: package,
-                                          ),
-                                        ),
-                                      ),
-                                    IconButton(
-                                      tooltip: tr(
-                                        context,
-                                        'Delete file and record',
-                                        'حذف فایل و سابقه',
-                                      ),
-                                      icon: const Icon(Icons.delete_outline),
-                                      onPressed: () async {
-                                        final confirmed =
-                                            await showDialog<bool>(
-                                              context: context,
-                                              builder: (dialogContext) =>
-                                                  AlertDialog(
-                                                    title: Text(
-                                                      tr(
-                                                        context,
-                                                        'Delete this download?',
-                                                        'این دانلود حذف شود؟',
-                                                      ),
-                                                    ),
-                                                    content: Text(entry.title),
-                                                    actions: [
-                                                      TextButton(
-                                                        onPressed: () =>
-                                                            Navigator.pop(
-                                                              dialogContext,
-                                                              false,
-                                                            ),
-                                                        child: Text(
-                                                          tr(
-                                                            context,
-                                                            'Cancel',
-                                                            'انصراف',
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      FilledButton(
-                                                        onPressed: () =>
-                                                            Navigator.pop(
-                                                              dialogContext,
-                                                              true,
-                                                            ),
-                                                        child: Text(
-                                                          tr(
-                                                            context,
-                                                            'Delete',
-                                                            'حذف',
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                            );
-                                        if (confirmed == true) {
-                                          await action(service.remove(entry));
-                                        }
-                                      },
-                                    ),
-                                  ],
-                                ),
-                              ],
+                  final groups = <String, List<DownloadEntry>>{};
+                  final other = <DownloadEntry>[];
+                  for (final entry in items) {
+                    final key = _seriesKey(entry);
+                    if (key == null) {
+                      other.add(entry);
+                    } else {
+                      (groups[key] ??= []).add(entry);
+                    }
+                  }
+                  final seriesRows = groups.entries.toList();
+                  return _list(
+                    count: seriesRows.length + other.length,
+                    builder: (context, index) {
+                      if (index >= seriesRows.length) {
+                        return _downloadCard(
+                          context,
+                          other[index - seriesRows.length],
+                        );
+                      }
+                      final group = seriesRows[index];
+                      final title = group.value.first.title;
+                      final count = group.value
+                          .map((entry) => entry.episodeId)
+                          .toSet()
+                          .length;
+                      return Card(
+                        key: ValueKey(group.key),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: ListTile(
+                          leading: const Icon(Icons.video_library_outlined),
+                          title: Text(title),
+                          subtitle: Text(
+                            count == 1
+                                ? tr(context, '1 episode', '۱ قسمت')
+                                : tr(context, '$count episodes', '$count قسمت'),
+                          ),
+                          trailing: Icon(
+                            Directionality.of(context) == TextDirection.rtl
+                                ? Icons.chevron_left
+                                : Icons.chevron_right,
+                          ),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => DownloadsPage.forSeries((
+                                libraryKey: group.key,
+                                title: title,
+                              )),
                             ),
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                      );
+                    },
                   );
                 },
               );
             },
           ),
   );
+
+  String? _seriesKey(DownloadEntry entry) =>
+      entry.titleId > 0 && (entry.episodeId ?? 0) > 0
+      ? entry.restoredTitle.libraryKey
+      : null;
+
+  Widget _list({required int count, required IndexedWidgetBuilder builder}) =>
+      RefreshIndicator(
+        onRefresh: () => action(service.refresh()),
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          itemCount: count,
+          itemBuilder: builder,
+        ),
+      );
+
+  Widget _downloadCard(
+    BuildContext context,
+    DownloadEntry entry, {
+    bool showSeriesName = true,
+  }) => Card(
+    key: ValueKey(entry.id),
+    margin: const EdgeInsets.only(bottom: 14),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            showSeriesName
+                ? entry.title
+                : entry.episodeTitle.isNotEmpty
+                ? entry.episodeTitle
+                : '${tr(context, 'Episode', 'قسمت')} ${entry.episodeId}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          if (showSeriesName && entry.episodeTitle.isNotEmpty)
+            Text(entry.episodeTitle),
+          const SizedBox(height: 6),
+          if (entry.quality.isNotEmpty) Text(entry.quality),
+          if (entry.isSegmented)
+            Text(
+              tr(
+                context,
+                'Offline package · interrupted packaging resumes from verified segments after reopening. Export includes all media files.',
+                'بسته آفلاین · پس از باز کردن دوباره، از قطعه‌های تأییدشده ادامه می‌یابد. خروجی شامل همه فایل‌ها است.',
+              ),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          const SizedBox(height: 10),
+          DownloadTransferDetails(entry: entry),
+          Wrap(
+            spacing: 8,
+            children: [
+              DownloadControls(
+                key: ValueKey('controls:${entry.id}'),
+                entry: entry,
+                onPause: () => service.pause(entry),
+                onResume: () => service.resume(entry),
+                onRetry: () => service.retry(entry),
+                onCancel: () => service.cancel(entry),
+              ),
+              if (entry.isComplete) ...[
+                FilledButton.tonalIcon(
+                  icon: const Icon(Icons.play_arrow),
+                  label: Text(tr(context, 'Play offline', 'پخش آفلاین')),
+                  onPressed: () => action(playOffline(entry)),
+                ),
+                IconButton(
+                  tooltip: tr(
+                    context,
+                    'Open file externally',
+                    'باز کردن فایل بیرونی',
+                  ),
+                  icon: const Icon(Icons.open_in_new),
+                  onPressed: () => action(service.open(entry)),
+                ),
+                IconButton(
+                  tooltip: tr(
+                    context,
+                    'Reveal / export offline media',
+                    'نمایش / خروجی رسانه آفلاین',
+                  ),
+                  icon: const Icon(Icons.ios_share),
+                  onPressed: () => action(service.reveal(entry)),
+                ),
+              ],
+              if (!entry.isSegmented)
+                ExternalDownloadMenu(
+                  onSelected: (package) => action(
+                    service.externalDownloader(entry, packageName: package),
+                  ),
+                ),
+              IconButton(
+                tooltip: tr(
+                  context,
+                  'Delete file and record',
+                  'حذف فایل و سابقه',
+                ),
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: Text(
+                        tr(
+                          dialogContext,
+                          'Delete this download?',
+                          'این دانلود حذف شود؟',
+                        ),
+                      ),
+                      content: Text(entry.title),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext, false),
+                          child: Text(tr(dialogContext, 'Cancel', 'انصراف')),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(dialogContext, true),
+                          child: Text(tr(dialogContext, 'Delete', 'حذف')),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await action(service.remove(entry));
+                  }
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
   Future<void> playOffline(DownloadEntry entry) async {
     final path = await service.offlinePath(entry);
     if (!mounted) return;

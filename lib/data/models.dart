@@ -8,6 +8,14 @@ Map<String, dynamic> _cleanJson(Map<String, dynamic> value) {
   return clean is Map ? Map<String, dynamic>.from(clean) : <String, dynamic>{};
 }
 
+Object? _freezeJson(Object? value) => switch (value) {
+  Map<String, dynamic> value => Map<String, dynamic>.unmodifiable(
+    value.map((key, child) => MapEntry(key, _freezeJson(child))),
+  ),
+  List value => List<dynamic>.unmodifiable(value.map(_freezeJson)),
+  _ => value,
+};
+
 String _text(dynamic value, [String fallback = '']) =>
     value is String || value is num || value is bool ? '$value' : fallback;
 int _integer(dynamic value) {
@@ -160,8 +168,16 @@ class TitleRecord {
     this.sources = const [],
     this.raw = const {},
   });
-  factory TitleRecord.fromJson(Map<String, dynamic> value) {
+  factory TitleRecord.fromJson(
+    Map<String, dynamic> value, {
+    bool freeze = false,
+  }) {
     final json = _cleanJson(value);
+    List<T> records<T>(dynamic value, T Function(Map<String, dynamic>) parse) {
+      final result = _records(value, parse);
+      return freeze ? List.unmodifiable(result) : result;
+    }
+
     return TitleRecord(
       id: _integer(json['id'] ?? json['posted_id'] ?? json['movie_id']),
       type: _text(json['type'] ?? json['kind'], 'movie'),
@@ -174,10 +190,12 @@ class TitleRecord {
       year: _integer(json['year']),
       imdb: _decimal(json['imdb']),
       rating: _decimal(json['rating']),
-      genres: _records(json['genres'], Tag.fromJson),
-      countries: _records(json['country'] ?? json['countries'], Tag.fromJson),
-      sources: _records(json['sources'], MediaSource.fromJson),
-      raw: Map.unmodifiable(json),
+      genres: records(json['genres'], Tag.fromJson),
+      countries: records(json['country'] ?? json['countries'], Tag.fromJson),
+      sources: records(json['sources'], MediaSource.fromJson),
+      raw: freeze
+          ? _freezeJson(json) as Map<String, dynamic>
+          : Map.unmodifiable(json),
     );
   }
   bool get isSeries => type == 'serie' || type == 'series';

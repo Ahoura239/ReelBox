@@ -1849,6 +1849,21 @@ class _EpisodeTile extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (DownloadService.instance.supported)
+            ListenableBuilder(
+              listenable: DownloadService.instance,
+              builder: (context, _) =>
+                  DownloadService.instance.hasEpisodeDownload(title, episode.id)
+                  ? Tooltip(
+                      message: tr(context, 'Downloaded', 'دانلودشده'),
+                      child: Icon(
+                        Icons.download_for_offline,
+                        size: 20,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           IconButton(
             tooltip: state.isEpisodeWatched(title.id, episode.id)
                 ? tr(context, 'Mark unwatched', 'علامت ناتماشاشده')

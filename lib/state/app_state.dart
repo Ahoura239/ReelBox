@@ -498,12 +498,23 @@ class _Library {
     List<String> searchHistory = const [],
     List<LocalCollection> collections = const [],
     List<EpisodeWatchMarker> watchedEpisodes = const [],
-  }) : prefs = prefs ?? AppSettings(),
-       saved = List.unmodifiable(saved),
-       history = List.unmodifiable(history),
-       searchHistory = List.unmodifiable(searchHistory),
-       collections = List.unmodifiable(collections),
-       watchedEpisodes = List.unmodifiable(watchedEpisodes);
+  }) : this._frozen(
+         prefs ?? AppSettings(),
+         List.unmodifiable(saved),
+         List.unmodifiable(history),
+         List.unmodifiable(searchHistory),
+         List.unmodifiable(collections),
+         List.unmodifiable(watchedEpisodes),
+       );
+
+  _Library._frozen(
+    this.prefs,
+    this.saved,
+    this.history,
+    this.searchHistory,
+    this.collections,
+    this.watchedEpisodes,
+  );
 
   final AppSettings prefs;
   final List<TitleRecord> saved;
@@ -519,14 +530,75 @@ class _Library {
     List<String>? searchHistory,
     List<LocalCollection>? collections,
     List<EpisodeWatchMarker>? watchedEpisodes,
-  }) => _Library(
-    prefs: prefs ?? this.prefs,
-    saved: saved ?? this.saved,
-    history: history ?? this.history,
-    searchHistory: searchHistory ?? this.searchHistory,
-    collections: collections ?? this.collections,
-    watchedEpisodes: watchedEpisodes ?? this.watchedEpisodes,
+  }) => _Library._frozen(
+    prefs ?? this.prefs,
+    saved == null ? this.saved : List.unmodifiable(saved),
+    history == null ? this.history : List.unmodifiable(history),
+    searchHistory == null
+        ? this.searchHistory
+        : List.unmodifiable(searchHistory),
+    collections == null ? this.collections : List.unmodifiable(collections),
+    watchedEpisodes == null
+        ? this.watchedEpisodes
+        : List.unmodifiable(watchedEpisodes),
   );
+
+  // Only validate sections touched by a mutation. Everything else already
+  // passed the same parser at load or on its last successful write.
+  _Library validateChangesFrom(_Library before) => _Library._frozen(
+    identical(prefs, before.prefs)
+        ? prefs
+        : AppSettings.fromJson(prefs.toJson()),
+    _validateList(before.saved, saved, (title) => title.toJson(), _parseTitles),
+    _validateList(
+      before.history,
+      history,
+      (entry) => entry.toJson(),
+      _parseHistory,
+    ),
+    _validateList(
+      before.searchHistory,
+      searchHistory,
+      (term) => term,
+      _parseSearchHistory,
+    ),
+    _validateList(
+      before.collections,
+      collections,
+      (collection) => collection.toJson(),
+      _parseCollections,
+    ),
+    _validateList(
+      before.watchedEpisodes,
+      watchedEpisodes,
+      (marker) => marker.toJson(),
+      _parseMarkers,
+    ),
+  );
+
+  static List<T> _validateList<T>(
+    List<T> before,
+    List<T> next,
+    Object Function(T) serialize,
+    List<T> Function(dynamic) parse,
+  ) => identical(before, next)
+      ? before
+      : List.unmodifiable(parse(next.map(serialize).toList()));
+
+  // Reuse serialized immutable sections across writes. Preferences still
+  // receive the same single atomic v1 JSON value as before.
+  static final _encoded = Expando<String>();
+  static String _encode(Object section, Object Function() build) =>
+      _encoded[section] ??= jsonEncode(build());
+
+  String encode() =>
+      '{"format":"reelbox.library","version":1,'
+      '"settings":${_encode(prefs, prefs.toJson)},'
+      '"saved":${_encode(saved, () => saved.map((title) => title.toJson()).toList())},'
+      '"history":${_encode(history, () => history.map((entry) => entry.toJson()).toList())},'
+      '"searchHistory":${_encode(searchHistory, () => searchHistory)},'
+      '"collections":${_encode(collections, () => collections.map((item) => item.toJson()).toList())},'
+      '"watchedEpisodes":${_encode(watchedEpisodes, () => watchedEpisodes.map((item) => item.toJson()).toList())}}';
 
   Map<String, dynamic> toJson() => {
     'format': 'reelbox.library',
@@ -545,8 +617,17 @@ class _Library {
         json['version'] is! int) {
       throw const FormatException('Unsupported Reelbox library format/version');
     }
-    final titles = _parseTitles(json['saved']);
-    final watch = json['history'];
+    return _Library(
+      prefs: AppSettings.fromJson(_object(json['settings'])),
+      saved: _parseTitles(json['saved']),
+      history: _parseHistory(json['history']),
+      searchHistory: _parseSearchHistory(json['searchHistory']),
+      collections: _parseCollections(json['collections']),
+      watchedEpisodes: _parseMarkers(json['watchedEpisodes']),
+    );
+  }
+
+  static List<WatchEntry> _parseHistory(dynamic watch) {
     if (watch is! List) throw const FormatException('Expected watch history');
     final entries = watch
         .where(
@@ -561,7 +642,10 @@ class _Library {
       }
     }
     entries.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    final rawCollections = json['collections'];
+    return entries.take(1000).toList();
+  }
+
+  static List<LocalCollection> _parseCollections(dynamic rawCollections) {
     if (rawCollections is! List) {
       throw const FormatException('Expected local collections');
     }
@@ -572,14 +656,7 @@ class _Library {
     if (collections.any((item) => !collectionIds.add(item.id))) {
       throw const FormatException('Duplicate local collection ID');
     }
-    return _Library(
-      prefs: AppSettings.fromJson(_object(json['settings'])),
-      saved: titles,
-      history: entries.take(1000).toList(),
-      searchHistory: _parseSearchHistory(json['searchHistory']),
-      collections: collections,
-      watchedEpisodes: _parseMarkers(json['watchedEpisodes']),
-    );
+    return collections;
   }
 }
 
@@ -619,7 +696,7 @@ List<TitleRecord> _parseTitles(dynamic value) {
         if (id is! int || id <= 0 || json['title'] is! String) {
           throw const FormatException('Invalid or duplicate title');
         }
-        final title = TitleRecord.fromJson(json);
+        final title = TitleRecord.fromJson(json, freeze: true);
         if (!ids.add(title.libraryKey)) {
           throw const FormatException('Invalid or duplicate title');
         }
@@ -690,7 +767,7 @@ class AppState extends ChangeNotifier {
     final encoded = storage.getString(storageKey);
     if (encoded != null) {
       final migrated = _Library.fromJson(_object(jsonDecode(encoded)));
-      final sanitized = jsonEncode(migrated.toJson());
+      final sanitized = migrated.encode();
       // Retain the same v1 namespace and all allowed user data. Do not reset a
       // failed/corrupt load; surface errors and keep its original backup intact.
       if (sanitized != encoded &&
@@ -711,8 +788,8 @@ class AppState extends ChangeNotifier {
   });
 
   Future<void> _commit(_Library next) async {
-    final safeNext = _Library.fromJson(next.toJson());
-    final encoded = jsonEncode(safeNext.toJson());
+    final safeNext = next.validateChangesFrom(_data);
+    final encoded = safeNext.encode();
     final success = await _storage!.setString(storageKey, encoded);
     if (!success) {
       throw StateError('Could not persist the local Reelbox library');

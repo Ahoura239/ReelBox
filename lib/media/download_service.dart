@@ -343,7 +343,12 @@ class DownloadService extends ChangeNotifier {
   Future<void>? _initialization;
   StreamSubscription<TaskRecord>? _databaseSubscription;
   AppState? _state;
+  bool? _observedWifiOnly, _appliedWifiOnly;
+  Future<void>? _networkTail;
+  bool _networkPolicyFailed = false;
+  bool get networkPolicyFailed => _networkPolicyFailed;
   bool _ready = false;
+  bool get initialized => _ready;
   bool get supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   String? initializationError;
@@ -367,17 +372,13 @@ class DownloadService extends ChangeNotifier {
   }
 
   void _settingsChanged() {
-    if (_state != null) {
-      configureNotifications(_state!.prefs.downloadNotifications);
-    }
-    if (_ready) {
-      unawaited(
-        _applyNetworkPolicy().catchError((Object e) {
-          initializationError = 'Could not apply download network settings.';
-          notifyListeners();
-        }),
-      );
-    }
+    final prefs = _state?.prefs;
+    if (prefs == null) return;
+    configureNotifications(prefs.downloadNotifications);
+    // Library/history notifications must not reschedule native download work.
+    final changed = _observedWifiOnly != prefs.wifiOnlyDownloads;
+    _observedWifiOnly = prefs.wifiOnlyDownloads;
+    if (_ready && changed) _applyNetworkPolicy().ignore();
   }
 
   Future<AppSettings> _preferences() async {
@@ -391,18 +392,46 @@ class DownloadService extends ChangeNotifier {
     );
   }
 
-  Future<void> _applyNetworkPolicy() async {
-    final prefs = await _preferences();
-    final ok = await _downloader.requireWiFi(
-      prefs.wifiOnlyDownloads
-          ? RequireWiFi.forAllTasks
-          : RequireWiFi.forNoTasks,
-    );
-    if (!ok) {
-      throw StateError(
-        'The OS could not update the download network constraint.',
-      );
+  Future<void> _applyNetworkPolicy() {
+    Future<void> apply() async {
+      final wifiOnly = (await _preferences()).wifiOnlyDownloads;
+      if (_appliedWifiOnly == wifiOnly && !_networkPolicyFailed) return;
+      try {
+        final ok = await _downloader.requireWiFi(
+          wifiOnly ? RequireWiFi.forAllTasks : RequireWiFi.forNoTasks,
+        );
+        if (!ok) {
+          throw StateError(
+            'The OS could not update the download network constraint.',
+          );
+        }
+        _appliedWifiOnly = wifiOnly;
+        if (_networkPolicyFailed) {
+          _networkPolicyFailed = false;
+          notifyListeners();
+        }
+      } catch (_) {
+        _networkPolicyFailed = true;
+        notifyListeners();
+        rethrow;
+      }
     }
+
+    // Wait for the previous acknowledgment, then read the current preference.
+    // Never let an old constraint overtake a new one in the Android worker.
+    final previous = _networkTail;
+    final result = previous == null ? apply() : previous.then((_) => apply());
+    final tail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _networkTail = tail;
+    unawaited(
+      tail.whenComplete(() {
+        if (identical(_networkTail, tail)) _networkTail = null;
+      }),
+    );
+    return result;
   }
 
   Future<void> initialize() {
@@ -450,6 +479,10 @@ class DownloadService extends ChangeNotifier {
     configureNotifications((await _preferences()).downloadNotifications);
     _ready = true;
     initializationError = null;
+    _settingsChanged();
+    if (_observedWifiOnly != null && _observedWifiOnly != _appliedWifiOnly) {
+      _applyNetworkPolicy().ignore();
+    }
     notifyListeners();
   }
 
@@ -469,6 +502,7 @@ class DownloadService extends ChangeNotifier {
       throw UnsupportedError('Download refresh requires Android.');
     }
     await initialize();
+    await _applyNetworkPolicy();
     final before = Map<String, DownloadEntry>.of(_entries);
     final snapshot = await readDownloadEntries(
       () => _downloader.database.allRecords(group: group),
@@ -869,8 +903,19 @@ class DownloadService extends ChangeNotifier {
             !_downloadSource(entry).isTrailer,
       );
 
-  bool hasEpisodeDownload(TitleRecord title, int episodeId) =>
-      supported && _episodeDownloads(title, episodeId).isNotEmpty;
+  bool hasEpisodeDownload(
+    TitleRecord title,
+    int episodeId, {
+    MediaSource? source,
+    bool matchQuality = true,
+  }) =>
+      supported &&
+      _episodeDownloads(title, episodeId).any(
+        (entry) =>
+            source == null ||
+            (entry.url == source.url &&
+                (!matchQuality || entry.quality == source.quality)),
+      );
 
   MediaSource _downloadSource(DownloadEntry entry) => MediaSource(
     url: entry.url,

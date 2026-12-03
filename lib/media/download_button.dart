@@ -61,13 +61,7 @@ class _DownloadButtonState extends State<DownloadButton> {
         episode: widget.episode,
       );
       if (!mounted) return;
-      if (widget.openDownloads case final open?) {
-        open(context);
-      } else {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => const DownloadsPage()));
-      }
+      _openDownloads();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -83,15 +77,84 @@ class _DownloadButtonState extends State<DownloadButton> {
     }
   }
 
+  void _openDownloads() {
+    if (widget.openDownloads case final open?) {
+      open(context);
+    } else {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => widget.episode == null
+              ? const DownloadsPage()
+              : DownloadsPage.forSeries((
+                  libraryKey: widget.title.libraryKey,
+                  title: widget.title.title,
+                )),
+        ),
+      );
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => FilledButton.icon(
-    onPressed: widget.source.url.isEmpty || _starting ? null : _download,
+  Widget build(BuildContext context) {
+    final service = DownloadService.instance;
+    final episodeId = widget.episode?.id;
+    if (!service.supported || episodeId == null) return _button(context);
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final downloaded = service.hasEpisodeDownload(
+          widget.title,
+          episodeId,
+          source: widget.source,
+        );
+        final sameFile =
+            !downloaded &&
+            service.hasEpisodeDownload(
+              widget.title,
+              episodeId,
+              source: widget.source,
+              matchQuality: false,
+            );
+        return _button(context, downloaded: downloaded, sameFile: sameFile);
+      },
+    );
+  }
+
+  Widget _button(
+    BuildContext context, {
+    bool downloaded = false,
+    bool sameFile = false,
+  }) => FilledButton.icon(
+    style: downloaded
+        ? FilledButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.primary,
+            backgroundColor: Theme.of(context)
+                .colorScheme
+                .surfaceContainerHighest,
+          )
+        : null,
+    onPressed: widget.source.url.isEmpty || _starting
+        ? null
+        : downloaded || sameFile
+        ? _openDownloads
+        : _download,
     icon: _starting
         ? const SizedBox.square(
             dimension: 18,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
-        : const Icon(Icons.download_outlined),
-    label: Text(tr(context, 'Download in Reelbox', 'دانلود در ریلباکس')),
+        : downloaded
+        ? Icon(
+            Icons.download_done,
+            color: Theme.of(context).colorScheme.primary,
+          )
+        : Icon(sameFile ? Icons.offline_pin_outlined : Icons.download_outlined),
+    label: Text(
+      downloaded
+          ? tr(context, 'Downloaded', 'دانلودشده')
+          : sameFile
+          ? tr(context, 'Same file saved', 'همین فایل ذخیره شده')
+          : tr(context, 'Download in Reelbox', 'دانلود در ریلباکس'),
+    ),
   );
 }

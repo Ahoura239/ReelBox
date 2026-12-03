@@ -9,6 +9,7 @@ import 'package:reelbox/media/download_service.dart';
 import 'package:reelbox/media/media_platform.dart';
 import 'package:reelbox/state/app_state.dart';
 import 'package:reelbox/ui/catalog.dart';
+import 'package:reelbox/ui/library.dart';
 
 import 'catalog_widget_test.dart' show CatalogApi, mountCatalog;
 
@@ -44,7 +45,25 @@ class _SeriesApi extends CatalogApi {
         id: season.id,
         title: season.title,
         episodes: [
-          ...season.episodes,
+          for (final episode in season.episodes)
+            if (episode.id == 51)
+              EpisodeRecord(
+                id: episode.id,
+                title: episode.title,
+                sources: [
+                  ...episode.sources,
+                  MediaSource(
+                    quality: '1080p',
+                    url: episode.sources.single.url,
+                  ),
+                  const MediaSource(
+                    quality: '480p',
+                    url: 'https://media.example/1-480.mp4',
+                  ),
+                ],
+              )
+            else
+              episode,
           const EpisodeRecord(
             id: 53,
             title: 'Episode 3',
@@ -86,9 +105,12 @@ void main() {
       messenger.setMockMethodCallHandler(pathProvider, (_) async => root.path);
       messenger.setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
       messenger.setMockMethodCallHandler(events, (_) async => null);
+      var wifiPolicyUpdates = 0;
+      var wifiAcceptsChanges = true;
       messenger.setMockMethodCallHandler(nativeDownloader, (call) async {
+        if (call.method == 'requireWiFi') wifiPolicyUpdates++;
         return switch (call.method) {
-          'requireWiFi' => true,
+          'requireWiFi' => wifiAcceptsChanges,
           'popResumeData' || 'popStatusUpdates' || 'popProgressUpdates' => '{}',
           'allTasks' => <String>[],
           _ => null,
@@ -127,6 +149,7 @@ void main() {
       String save(
         int episode, {
         String? url,
+        String quality = '1080p',
         bool missing = false,
         TitleRecord title = _title,
       }) {
@@ -135,11 +158,11 @@ void main() {
           title: title,
           source: MediaSource(
             url: url ?? 'https://old.example/episode-$episode.mp4',
-            quality: '1080p',
+            quality: quality,
             type: 'mp4',
           ),
           preferences: AppSettings(),
-          episode: EpisodeRecord(id: episode),
+          episode: EpisodeRecord(id: episode, title: 'Saved episode $episode'),
         );
         final file = File('${root.path}/offline/${task.filename}');
         if (!missing) {
@@ -150,7 +173,12 @@ void main() {
         return file.path;
       }
 
-      final first = save(51);
+      final first = save(
+        51,
+        url: 'https://media.example/1.mp4',
+        quality: '720p',
+      );
+      final completedFirst = storage.records.first;
       final second = save(52);
       save(52, url: 'https://media.example/2.mp4', missing: true);
       save(53, missing: true);
@@ -168,6 +196,30 @@ void main() {
       });
       addTearDown(() => downloader?.destroy());
       expect(DownloadService.instance.items, hasLength(storage.records.length));
+      DownloadService.instance.bindSettings(app);
+      await tester.pump();
+      final initialWifiUpdates = wifiPolicyUpdates;
+      await app.createCollection('Weekend');
+      await tester.pump();
+      expect(wifiPolicyUpdates, initialWifiUpdates);
+      await app.updateSettings(app.prefs.copyWith(wifiOnlyDownloads: true));
+      await tester.pump();
+      expect(wifiPolicyUpdates, initialWifiUpdates + 1);
+      wifiAcceptsChanges = false;
+      await app.updateSettings(app.prefs.copyWith(wifiOnlyDownloads: false));
+      await tester.pump();
+      expect(wifiPolicyUpdates, initialWifiUpdates + 2);
+      wifiAcceptsChanges = true;
+      await tester.runAsync(DownloadService.instance.refresh);
+      expect(wifiPolicyUpdates, initialWifiUpdates + 3);
+
+      storage.records[0] = TaskRecord(
+        completedFirst.task,
+        TaskStatus.running,
+        .5,
+        4,
+      );
+      await tester.runAsync(DownloadService.instance.refresh);
 
       await tester.ensureVisible(find.text('Season 1'));
       await tester.tap(find.text('Season 1'));
@@ -179,6 +231,44 @@ void main() {
         of: find.byKey(ValueKey('episode:$id')),
         matching: control,
       );
+      final downloaded = inEpisode(51, find.byIcon(Icons.download_done));
+      expect(downloaded, findsNothing);
+      expect(
+        inEpisode(51, find.byIcon(Icons.download_outlined)),
+        findsNWidgets(3),
+      );
+      storage.records[0] = completedFirst;
+      await tester.runAsync(DownloadService.instance.refresh);
+      await tester.pumpAndSettle();
+      expect(downloaded, findsOneWidget);
+      expect(
+        tester.widget<Icon>(downloaded).color,
+        Theme.of(tester.element(downloaded)).colorScheme.primary,
+      );
+      expect(
+        inEpisode(51, find.byIcon(Icons.download_outlined)),
+        findsOneWidget,
+      );
+      expect(inEpisode(51, find.byTooltip('Downloaded')), findsOneWidget);
+      expect(inEpisode(51, find.text('Same file saved')), findsOneWidget);
+      final downloadedButton = inEpisode(
+        51,
+        find.widgetWithText(FilledButton, 'Downloaded'),
+      );
+      await tester.ensureVisible(downloadedButton);
+      await tester.tap(downloadedButton);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Fixture detail'), findsOneWidget);
+      expect(find.text('Other series'), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      final history = app.history;
+      final watchedButton = inEpisode(51, find.byTooltip('Mark watched'));
+      await tester.ensureVisible(watchedButton);
+      await tester.tap(watchedButton);
+      await tester.pumpAndSettle();
+      expect(inEpisode(51, find.byTooltip('Mark unwatched')), findsOneWidget);
+      expect(app.history, same(history));
       Future<void> tap(Finder finder) async {
         await tester.ensureVisible(finder);
         await tester.tap(finder);
@@ -209,7 +299,7 @@ void main() {
       await tester.pumpAndSettle();
 
       autoNext = false;
-      await tap(inEpisode(51, find.byTooltip('Play')));
+      await tap(inEpisode(51, find.byTooltip('Play')).first);
       await waitForCalls(4);
       expect(calls.last['url'], first);
       await tester.pumpAndSettle();
@@ -236,6 +326,36 @@ void main() {
       await waitForCalls(7);
       expect(calls.last['url'], 'https://media.example/5.mp4');
       await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: const MaterialApp(home: LibraryPage()),
+        ),
+      );
+      await tester.tap(find.byTooltip('Downloads'));
+      for (
+        var attempt = 0;
+        attempt < 50 && find.byType(RefreshIndicator).evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(find.byType(RefreshIndicator), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture detail'), findsOneWidget);
+      expect(find.text('5 episodes'), findsOneWidget);
+      expect(find.text('Saved episode 51'), findsNothing);
+      expect(find.text('Other series'), findsOneWidget);
+      await tester.tap(find.text('Fixture detail'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Saved episode 51'), 160);
+      expect(find.text('Saved episode 51'), findsOneWidget);
+      expect(find.text('Other series'), findsNothing);
+      expect(find.text('Play offline'), findsWidgets);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
